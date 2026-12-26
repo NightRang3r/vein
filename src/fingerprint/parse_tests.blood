@@ -77,3 +77,11 @@ test "directory listings" {
     assert is_listing(page("<title>Index of /files</title>")) && is_listing(page("<title>Directory listing for /a/</title>"))
     assert is_listing(page("<title>h - /x/</title><A HREF='/'>[To Parent Directory]</A>")) && !is_listing(page("<title>Index</title>"))
 }
+
+test "api descriptions list their paths" {
+    let t = vein.target.parse("https://a.com")?
+    assert described_paths(t, "/docs/openapi.json", "{\"openapi\":\"3.0\",\"servers\":[{\"url\":\"/api/v3\"}],\"paths\":{\"/pet\":{\"post\":{}},\"/pet/{petId}/image\":{},\"/pet/{a}-{b}\":{}}}") == ["/api/v3/pet", "/api/v3/pet/1/image", "/api/v3/pet/1-1"]
+    assert described_paths(t, "/swagger.json", "{\"swagger\":\"2.0\",\"basePath\":\"/v2/\",\"paths\":{\"/x\":{}}}") == ["/v2/x"]
+    assert described_paths(t, "/x/openapi.json", "{\"openapi\":\"3.1\",\"servers\":[{\"url\":\"https://prod.a.com/base\"}],\"paths\":{\"/x\":{}}}") == ["/base/x"]
+    assert described_paths(t, "/a.json", "{\"paths\":{\"/x\":{}}}").is_empty() && described_paths(t, "/a.json", "{\"openapi\":1,\"paths\":[1").is_empty()
+}

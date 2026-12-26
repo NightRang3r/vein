@@ -103,3 +103,17 @@ test "words that could be routes" {
     assert is_branch("API") && is_branch("v2") && is_branch("v1.1") && !is_branch("vip") && !is_branch("about")
     assert in_api("/x/api/") && in_api("/v1/") && !in_api("/therapist/")
 }
+
+test "product lists stay at the root" {
+    let t = vein.target.parse("https://a.com")?
+    provide { std.sys.MemFs } {
+        for dir in ["/s", "/s/Discovery", "/s/Discovery/Web-Content", "/s/Discovery/Web-Content/CMS"] { std.sys.Fs.create_dir(dir)? }
+        std.sys.write_text("/s/Discovery/Web-Content/common.txt", "admin\n")?
+        std.sys.write_text("/s/Discovery/Web-Content/CMS/wordpress.fuzz.txt", "wp-admin/x.php\n")?
+        let techs: Vec<vein.fingerprint.Tech> = [vein.fingerprint.Tech { id: "wordpress", name: "WordPress", category: "cms", confidence: 90 }]
+        for s in plan(t, vein.fingerprint.Profile { techs }, Options { seclists: "/s" })? {
+            let expected = s.name == "wordpress" || s.name == "seclists/CMS/wordpress.fuzz.txt"
+            assert s.rooted == expected
+        }
+    }
+}

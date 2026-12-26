@@ -54,6 +54,25 @@ pub fn handler_look(path: str) -> str {
     ".*${vein.text.tail(name, dot).lower()}"
 }
 
+/// Stands for a made-up number in a look.
+const NUMBER: str = "9*"
+
+pub fn is_number(name: str) -> bool { !name.is_empty() && !std.bytes.of_str(name).any({ b => !std.text.is_ascii_digit(b) }) }
+
+/// Routes like `/owners/{id}` refuse a word but look a number up, so numbers are compared with
+/// numbers that are too high to exist.
+pub fn number_look(path: str) -> str {
+    if path.contains("?") || !is_number(name_of(path)) { return "" }
+    if path.ends_with("/") { "$NUMBER/" } else { NUMBER.clone() }
+}
+
+/// Digits for a made-up number, as many as asked for.
+fn digits(name: str, count: u64) -> str {
+    let out = ""
+    for b in std.bytes.of_str(name) { if out.len() < count { out.push_scalar('0' + (b % 10).to_u32()) } }
+    out
+}
+
 pub fn shape_of(r: vein.http.Response, path: str, name: str) -> Shape {
     let bare = if path.ends_with("/") && path.len() > 1 { vein.text.slice(path, 0, path.len() - 1) } else { path.clone() }
     let body = if bare.len() > 1 { r.body.replace(bare, "") } else { r.body.clone() }

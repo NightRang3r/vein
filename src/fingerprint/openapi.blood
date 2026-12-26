@@ -1,0 +1,57 @@
+/// Reading API descriptions (OpenAPI and Swagger, as JSON) for the paths they list.
+namespace vein.fingerprint
+
+const MAX_DESCRIBED: u64 = 500
+
+/// `/pets/{id}` as a path that can be asked for: `/pets/1`.
+priv fn fill(path: str) -> str {
+    let out = ""
+    let inside = false
+    for part in path.split("{") {
+        if !inside {
+            out.push(part)
+            inside = true
+            continue
+        }
+        out.push("1${vein.text.after(part, "}")}")
+    }
+    out
+}
+
+priv fn first_server(root: std.json.Cursor) -> str fails { std.json.Bad } { root.field("servers")?.index(0)?.str_or("url", "")? }
+
+/// Where the paths hang: Swagger's `basePath`, or the path of OpenAPI's first server. `page` is the
+/// description's own path, which relative servers count from.
+priv fn api_base(t: vein.target.Target, page: str, root: std.json.Cursor) -> str {
+    let named: Option<str> = try root.str_or("basePath", "")
+    let base = named ?? ""
+    if base.is_empty() {
+        let url: Option<str> = try first_server(root)
+        base = url ?? ""
+    }
+    // A description often names the public host, whatever host serves it here.
+    if base.contains("://") {
+        let rest = vein.text.after(base, "://")
+        base = vein.text.tail(rest, vein.text.before(rest, "/").len())
+    }
+    if base.is_empty() || base == "/" { return "" }
+    let path = t.resolve(page, fill(base)) ?? ""
+    if path.ends_with("/") { vein.text.slice(path, 0, path.len() - 1) } else { path }
+}
+
+/// The described paths, or nothing when the text isn't a description.
+pub fn described_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !body.contains("\"openapi\"") && !body.contains("\"swagger\"") { return out }
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let base = api_base(t, page, root)
+    let listed: Option<std.json.Cursor> = try root.field("paths")
+    let .Some(paths) = listed else { return out }
+    while out.len() < MAX_DESCRIBED {
+        let next: Option<Option<std.json.Field>> = try paths.next_field()
+        let .Some(.Some(f)) = next else { break }
+        let key = f.key_str() ?? ""
+        if key.starts_with("/") && t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out, p) }
+    }
+    out
+}

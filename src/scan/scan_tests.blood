@@ -384,3 +384,34 @@ test "filters on lines, patterns and similar pages" {
     assert !Rules { not_like: [a.clone()], ..all.clone() }.shows(f, reply)
     assert (try pattern("(")).is_err() && pattern("")?.is_none()
 }
+
+test "routes that match by the start or the end of a path count once" {
+    let site = vein.http.Site {}
+        .with("*/ui.js", html(200, "var ui = 1")).with("/a/", html(200, "folder a")).with("/a/same.txt", html(200, "one text")).with("/b/same.txt", html(200, "one text"))
+    site.starts.push(vein.http.Route { path: "/rest", reply: html(500, "Error: Unexpected path: {path}") })
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.mutations = false
+        let e = engine(o)?
+        e.add(list(["rest", "restore", "restricted", "x/ui.js", "y/ui.js", "z/ui.js", "a/same.txt", "b/same.txt"]))
+        e.run()
+        assert found(e) == ["/a/same.txt", "/b/same.txt", "/rest", "/x/ui.js"]
+    }
+}
+
+test "numbers that don't exist are no findings, and none is a folder" {
+    let site = vein.http.Site {}.with("/owners/", html(200, "all")).with("/owners/1", html(200, "ann")).with("/owners/1/", html(200, "ann")).with("/owners/2/", html(200, "bob lives here"))
+    site.starts.push(vein.http.Route { path: "/owners/vn", reply: html(400, "not a number") })
+    site.starts.push(vein.http.Route { path: "/owners/1", reply: html(500, "no value") })
+    site.starts.push(vein.http.Route { path: "/owners/9", reply: html(500, "no value") })
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.mutations = false
+        let e = engine(o)?
+        e.add(list(["owners/", "1", "1/", "2/", "10", "100", "999"]))
+        e.run()
+        assert found(e) == ["/owners/", "/owners/1", "/owners/1/", "/owners/2/"]
+        assert !e.seen.contains("dir:/owners/1/")
+    }
+}

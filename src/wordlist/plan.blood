@@ -7,6 +7,8 @@ pub struct Source {
     pub words: Vec<str>
     /// Words are absolute paths, requested once, instead of names tried in every directory.
     pub absolute: bool = false
+    /// Words count from an application's root, so they are not tried again in its folders.
+    pub rooted: bool = false
 }
 
 pub struct Options {
@@ -126,11 +128,15 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
         let name = "seclists/$file"
         if reason.is_empty() || out.any({ s => s.name == name }) { continue }
         let words = expand(split_file(read_seclists(dir, file)), extensions, false)
-        if !words.is_empty() { out.push(source(name, reason, words)) }
+        let rooted = !ANYWHERE.any({ a => a == tag }) || file == "quickhits.txt"
+        if !words.is_empty() { out.push(Source { rooted, ..source(name, reason, words) }) }
     }
     out.sort_by { a, b => a.words.len().cmp(b.words.len()) }
     out
 }
+
+/// SecLists tags whose files fit any folder. The others describe one product from its root.
+const ANYWHERE: [str; 9] = ["any", "api", "php", "java", "golang", "rails", "perl", "aspnet", "coldfusion"]
 
 /// Sources for a profile, best matches first. Running it again after the profile grew yields the
 /// earlier sources plus the new ones, under stable names.
@@ -162,7 +168,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
         for tech in ranked {
             for e in all {
                 if e.tier != tier || !e.tags.contains(tech.id) || auto.any({ s => s.name == e.name }) { continue }
-                auto.push(source(e.name, "${tech.name} ${tech.confidence}%", split_builtin(e.text)))
+                auto.push(Source { rooted: tier == .Specific, ..source(e.name, "${tech.name} ${tech.confidence}%", split_builtin(e.text)) })
             }
         }
         for e in all {
