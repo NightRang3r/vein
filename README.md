@@ -35,7 +35,7 @@ When the front page redirects, vein scans where it leads, as long as that is the
 
 `vein -h` lists every flag, `-v` shows the evidence behind each technology.
 
-An API says little about itself, but its front end often names its routes. `-tu` uses them when that page mentions the target's host:
+An API says little about itself, but its front end often names its routes. `-tu` uses them when that page mentions the target's host, also below a base folder like `/api/v1` that its scripts set:
 
 ```sh
 vein -u https://api.example.com -tu https://app.example.com
