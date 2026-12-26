@@ -1,0 +1,19 @@
+namespace vein.settings
+
+test "parse reads scalars and lists" {
+    let pairs = parse("# c\nrate-limit: 20\nheader:\n  - \"A: 1\"\n  - B: 2\nopenai: []\nproxy: http://127.0.0.1:8080\n")
+    assert pairs.len() == 4
+    assert pairs[1].0 == "header" && pairs[1].1 == "A: 1"
+    assert pairs[2].1 == "B: 2"
+    assert pairs[3].1 == "http://127.0.0.1:8080"
+}
+
+test "keys survive a save and load" {
+    provide { std.sys.MemFs } {
+        save_private("/home/.config/vein/provider-config.yaml", render_lists([("openai", "sk-1"), ("zai", "z"), ("openai", "sk-2")]))?
+        let back = load("/home/.config/vein/provider-config.yaml")?
+        assert back.len() == 3
+        assert back[0].1 == "sk-1" && back[1].1 == "sk-2" && back[2].0 == "zai"
+        assert load("/none")?.is_empty()
+    }
+}

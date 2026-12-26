@@ -1,0 +1,176 @@
+/// Result lines, JSON lines and CSV, on stdout and in the output file.
+namespace vein.report
+
+@derive(Copy, Eq)
+pub enum Format { Text, Jsonl, Csv }
+
+@derive(Copy)
+pub struct Config {
+    pub format: Format = .Text
+    pub stats: bool = false
+    pub interval_s: u64 = 5
+}
+
+@derive(std.Json)
+struct Row {
+    timestamp: str
+    input: str
+    url: str
+    path: str
+    status_code: u64
+    content_length: u64
+    words: u64
+    lines: u64
+    content_type: str
+    title: str
+    location: str
+    source: str
+    time_ms: u64
+}
+
+@derive(std.Json)
+struct TechRow { id: str, name: str, version: str, category: str, confidence: u64, evidence: Vec<str> }
+
+@derive(std.Json)
+struct ProfileRow {
+    timestamp: str
+    url: str
+    status_code: u64
+    title: str
+    webserver: str
+    ip: str
+    protocol: str
+    favicon: str
+    tech: Vec<TechRow>
+    certificate_names: Vec<str>
+    paths: Vec<str>
+}
+
+pub const CSV_HEAD: str = "timestamp,input,url,status_code,content_length,words,lines,content_type,title,location,source"
+
+/// Quoted when needed. A leading `=`, `+`, `-` or `@` is defused, since titles come from the target
+/// and spreadsheets run such cells as formulas.
+pub fn csv_cell(s: str) -> str {
+    let safe = if s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") { "'$s" } else { s.clone() }
+    if safe.contains(",") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r") { "\"${safe.replace("\"", "\"\"")}\"" } else { safe }
+}
+
+priv fn row(host: str, f: vein.scan.Finding, now: str) -> Row {
+    Row {
+        timestamp: now.clone(), input: host.clone(), url: f.url.clone(), path: f.path.clone(), status_code: f.status,
+        content_length: f.length, words: f.words, lines: f.lines, content_type: f.content_type.clone(),
+        title: f.title.clone(), location: f.location.clone(), source: f.source.clone(), time_ms: f.elapsed_ms,
+    }
+}
+
+priv fn csv(r: Row) -> str {
+    std.text.join([
+        r.timestamp.clone(), csv_cell(r.input), csv_cell(r.url), "${r.status_code}", "${r.content_length}", "${r.words}", "${r.lines}",
+        csv_cell(r.content_type), csv_cell(r.title), csv_cell(r.location), csv_cell(r.source),
+    ], ",")
+}
+
+/// One finding in httpx style. `code` paints a bracketed part.
+priv fn line(f: vein.scan.Finding, paint: (str, str) -> str) -> str {
+    let out = vein.console.printable(f.url, 2000)
+    let parts: Vec<(str, str)> = [
+        (vein.console.status_color(f.status), "${f.status}"),
+        (vein.console.MAGENTA, "${f.length}"),
+        (vein.console.MAGENTA, f.content_type.clone()),
+        (vein.console.CYAN, f.title.clone()),
+        (vein.console.MAGENTA, f.location.clone()),
+        (vein.console.BRIGHT_GREEN, f.source.clone()),
+    ]
+    for p in parts {
+        let text = vein.console.printable(p.1, 100)
+        if !text.is_empty() { out.push(" [${paint(p.0, text)}]") }
+    }
+    out
+}
+
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$text\n")?
+}
+
+/// Starts the output file, so a bad path fails before the scan does any work. A resumed scan adds
+/// to the one it has.
+pub fn begin(path: str, format: Format, resumed: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || (resumed && std.sys.Fs.exists(path)?) { return }
+    std.sys.write_text(path, if format == .Csv { "$CSV_HEAD\n" } else { "" })?
+}
+
+/// Prints one line and mirrors it, without colors, to the output file.
+pub fn emit(shown: str, plain: str, path: str) needs { vein.console.Console, std.sys.Fs } {
+    vein.console.Console.result(shown)
+    if path.is_empty() { return }
+    let done: Option<()> = try append(path, plain)
+    if done.is_none() { vein.console.error("Could not write to $path") }
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+pub layer Sink.Live(config: Config, move output: str): vein.scan.Sink needs { vein.console.Console, std.sys.Fs, std.sys.Clock } {
+    let started: u64 = now_ns()
+    let last: Atomic<u64> = Atomic.new(0)
+
+    fn found(host: str, f: vein.scan.Finding) {
+        let r = row(host, f, std.time.format_rfc3339(std.sys.Clock.wall()))
+        match config.format {
+            .Text => emit(line(f, { code, text => vein.console.Console.paint(code, text) }), line(f, { _, text => text.clone() }), output),
+            .Jsonl => {
+                let text = std.json.encode(r)
+                emit(text, text, output)
+            }
+            .Csv => {
+                let text = csv(r)
+                emit(text, text, output)
+            }
+        }
+    }
+
+    fn progress(host: str, p: vein.scan.Progress) {
+        if !config.stats { return }
+        let elapsed = (std.sys.Clock.now() - started) / 1_000_000_000
+        if elapsed < last.load(.Relaxed) + config.interval_s { return }
+        last.store(elapsed, .Relaxed)
+        vein.console.Console.note(stats_line(host, p, elapsed))
+    }
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn stats_line(host: str, p: vein.scan.Progress, elapsed: u64) -> str {
+    let clock = "${elapsed / 3600}:${two(elapsed / 60 % 60)}:${two(elapsed % 60)}"
+    let percent = if p.total == 0 { 0 } else { p.done * 100 / p.total }
+    "[$clock] | Host: $host | RPS: ${p.requests / std.num.max(elapsed, 1)} | Matched: ${p.found} | Errors: ${p.errors} | Requests: ${p.requests} | Words: ${p.done}/${p.total} ($percent%)"
+}
+
+/// The fingerprint as one httpx-style line.
+pub fn profile_line(t: vein.target.Target, p: vein.fingerprint.Profile) -> str needs { vein.console.Console } {
+    let techs = [x.label() for x in p.techs]
+    let parts: Vec<(str, str)> = [
+        (vein.console.status_color(p.status), "${p.status}"),
+        (vein.console.MAGENTA, "${p.length}"),
+        (vein.console.CYAN, p.title.clone()),
+        (vein.console.CYAN, p.server.clone()),
+        (vein.console.BRIGHT_BLUE, p.ip.clone()),
+        (vein.console.MAGENTA, std.text.join(techs, ",")),
+    ]
+    let out = t.root()
+    for x in parts {
+        let text = vein.console.printable(x.1, 400)
+        if !text.is_empty() { out.push(" [${vein.console.Console.paint(x.0, text)}]") }
+    }
+    out
+}
+
+pub fn profile_json(t: vein.target.Target, p: vein.fingerprint.Profile) -> str needs { std.sys.Clock } {
+    std.json.encode(ProfileRow {
+        timestamp: std.time.format_rfc3339(std.sys.Clock.wall()), url: t.root(), status_code: p.status, title: p.title.clone(),
+        webserver: p.server.clone(), ip: p.ip.clone(), protocol: p.protocol.clone(), favicon: p.favicon.clone(),
+        tech: [TechRow { id: x.id.clone(), name: x.name.clone(), version: x.version.clone(), category: x.category.clone(), confidence: x.confidence, evidence: x.evidence.clone() } for x in p.techs],
+        certificate_names: p.cert_names.clone(), paths: p.paths.clone(),
+    })
+}

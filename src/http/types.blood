@@ -1,0 +1,125 @@
+/// Requests, responses and the `Http` service every other slice talks to.
+namespace vein.http
+
+/// `Target` traffic carries the user's headers, proxy and rate limit. `Api` traffic (AI providers)
+/// carries none of them and always verifies certificates, so an API key never reaches a scan proxy.
+@derive(Copy, Eq)
+pub enum Lane { Target, Api }
+
+pub struct Request {
+    pub url: str
+    pub method: str = "GET"
+    pub headers: Vec<str> = []
+    pub body: str = ""
+    pub tag: u64 = 0
+    pub lane: Lane = .Target
+    pub follow: u64 = 0
+    pub want_cert: bool = false
+    /// Keep the undecoded body in `Response.raw`.
+    pub want_raw: bool = false
+    pub timeout_ms: u64 = 0
+    pub attempt: u64 = 0
+}
+
+/// `name` is always lowercase.
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub struct Response {
+    pub tag: u64 = 0
+    pub url: str = ""
+    pub method: str = "GET"
+    pub status: u64 = 0
+    pub headers: Vec<Header> = []
+    pub body: str = ""
+    pub raw: Vec<u8> = []
+    /// Body bytes, or the announced length when the body was cut at the read limit.
+    pub length: u64 = 0
+    pub truncated: bool = false
+    /// Empty on success.
+    pub error: str = ""
+    pub ip: str = ""
+    pub protocol: str = ""
+    pub elapsed_ms: u64 = 0
+    /// `Subject:..`, `Issuer:..` and extension lines of the leaf certificate, when asked for.
+    pub cert: Vec<str> = []
+}
+
+@derive(Copy)
+pub struct Stats {
+    pub requests: u64 = 0
+    pub errors: u64 = 0
+    pub throttled: u64 = 0
+}
+
+/// A queue of transfers. `submit` never blocks; `poll` waits for the next finished one and answers
+/// `.None` once nothing is left.
+pub service Http {
+    fn submit(move req: Request);
+    fn poll() -> Option<Response>;
+    /// Like `poll`, but answers `.None` after `ms` milliseconds as well.
+    fn wait(ms: u64) -> Option<Response>;
+    /// Sends the target nothing for `ms` milliseconds, and with `slower` at most half as much as
+    /// before from then on. Answers the limit per second.
+    fn hold(ms: u64, slower: bool) -> u64;
+    fn pending() -> u64;
+    /// Drops everything queued or in flight.
+    fn clear();
+    fn stats() -> Stats;
+}
+
+pub fn Request.get(url: str) -> Request { Request { url: url.clone() } }
+
+pub fn Response.ok(r: Response) -> bool { r.error.is_empty() }
+
+pub fn Response.header(r: Response, name: str) -> str {
+    for h in r.headers {
+        if h.name == name { return h.value.clone() }
+    }
+    ""
+}
+
+pub fn Response.content_type(r: Response) -> str {
+    vein.text.before(r.header("content-type"), ";").trim().lower()
+}
+
+/// Runs one request. Only valid while nothing else is queued.
+pub fn fetch(move req: Request) -> Response needs { Http } {
+    Http.submit(move req)
+    Http.poll() ?? Response { error: "no response" }
+}
+
+/// Runs every request and returns the responses in request order.
+pub fn fetch_all(move reqs: Vec<Request>) -> Vec<Response> needs { Http } {
+    let out: Vec<Response> = []
+    let index: u64 = 0
+    for r in move reqs {
+        out.push(Response { error: "no response" })
+        Http.submit(Request { tag: index, ..r })
+        index += 1
+    }
+    while Http.poll() is .Some(resp) {
+        let at = resp.tag
+        if at < out.len() { out[at] = resp }
+    }
+    out
+}
+
+/// Splits a raw header block into headers, keeping only the last response's block (redirects and
+/// `100 Continue` leave earlier ones in front).
+pub fn parse_headers(raw: str) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for line in raw.lines() {
+        let clean = line.trim()
+        if clean.starts_with("HTTP/") {
+            out = []
+            continue
+        }
+        let colon = clean.find(":") ?? 0
+        if colon == 0 { continue }
+        out.push(Header { name: clean[0..colon].trim().lower(), value: clean[colon + 1..].trim() })
+    }
+    out
+}

@@ -1,0 +1,79 @@
+namespace vein.fingerprint
+
+test "favicon hash agrees with mmh3 over python's encodebytes" {
+    assert murmur3("hello") == 613153351
+    assert murmur3("") == 0
+    assert murmur3("hello world!") == 774705101
+    assert favicon_hash("icon") == "1355950459"
+    assert favicon_hash([i.to_u8() for i in 0u64..256]) == "-757223386"
+    assert favicon_hash(std.text.repeat("a", 58)) == "801193522"
+}
+
+test "built-in signatures parse and have unique ids" {
+    let sigs = parse_signatures(BUILTIN)?
+    assert sigs.len() > 100
+    let ids: Set<str> = Set.new()
+    for s in sigs {
+        assert ids.insert(s.id.clone())
+        assert s.rules.len() > 0
+    }
+    for s in sigs {
+        for i in s.implies { assert ids.contains(i.id) }
+    }
+}
+
+test "bad signatures name their line" {
+    let e = (try parse_signatures("x | X | app |\n  nope body y\n")).err()
+    assert e is .Some(b) && b.line == 2
+}
+
+test "patterns capture versions" {
+    let h = match_pattern("server nginx/1.25.3 (ubuntu)", "nginx/{v}")
+    assert h.hit && h.version == "1.25.3"
+    assert !match_pattern("nginx/", "nginx/{v}").hit
+    assert match_pattern("a.js?jquery-3.7.1.min.js", "jquery-{v}").version == "3.7.1"
+}
+
+test "page extraction" {
+    let r = vein.http.Response {
+        status: 200,
+        headers: [vein.http.Header { name: "set-cookie", value: "PHPSESSID=1; path=/" }],
+        body: "<HTML><Title>Hi &amp; bye</title><META content='WordPress 6.4' name=generator><script src=\"/wp-includes/js/jquery-3.7.1.js\"></script><a href=/about>x</a><a data-href='no' href='https://other.com/z'>",
+    }
+    let p = Page.from(r, "/")
+    assert p.title == "Hi & bye"
+    assert p.generator == "wordpress 6.4"
+    assert p.cookies == ["phpsessid"]
+    assert p.scripts.len() == 1
+    let t = vein.target.parse("https://a.com")?
+    assert html_links(t, p) == ["/about", "/wp-includes/js/jquery-3.7.1.js"]
+}
+
+test "script paths skip noise" {
+    let got = script_paths("fetch(\"/api/v1/users?id=1\"),x='//cdn.x/y',r=\"api/login\",re='/a[b]/',t=`/x/$${1}`,h='/',m='text/html',it's \"/late\"")
+    assert got == ["/api/v1/users", "/api/login", "/late"]
+}
+
+test "robots and sitemap" {
+    let t = vein.target.parse("https://a.com")?
+    assert robots_paths(t, "User-agent: *\nDisallow: /admin/ # x\nDisallow: /search*q\nDisallow: /tmp/*.php$\nDisallow: /\n") == ["/admin/", "/tmp/"]
+    assert sitemap_paths(t, "<url><loc>https://a.com/x</loc></url><loc>https://b.com/y</loc>") == ["/x"]
+}
+
+test "entities" {
+    assert decode_entities("A &#8250; B &rsaquo; C &amp;&#x41;; & &bogus; &#xZZ; &#0;") == "A \u{203a} B \u{203a} C &A; & &bogus; &#xZZ; &#0;"
+}
+
+test "page words are what the page is about" {
+    let p = Page.from(vein.http.Response { status: 200, body: "<title>Acme Falconry</title><script>var telemetry=1</script><h1>Falconry equipment</h1><p>Order our gauntlets today, with gauntlets for every bird. The \u{fc}bung.</p><a href=/x>Gauntlets</a>" }, "/")
+    let w = page_words(p)
+    assert w[0] == "falconry" && w[1] == "gauntlets" && w.contains("acme") && w.contains("equipment")
+    assert !w.contains("telemetry") && !w.contains("with") && !w.contains("every")
+}
+
+priv fn page(s: str) -> Page { Page.from(vein.http.Response { status: 200, body: s.clone() }, "/") }
+
+test "directory listings" {
+    assert is_listing(page("<title>Index of /files</title>")) && is_listing(page("<title>Directory listing for /a/</title>"))
+    assert is_listing(page("<title>h - /x/</title><A HREF='/'>[To Parent Directory]</A>")) && !is_listing(page("<title>Index</title>"))
+}

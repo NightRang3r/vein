@@ -1,0 +1,75 @@
+/// The few string helpers every slice needs. All results are owned.
+namespace vein.text
+
+pub fn slice(s: str, from: u64, to: u64) -> str { s[from..to].clone() }
+
+pub fn tail(s: str, from: u64) -> str { s[from..s.len()].clone() }
+
+/// Everything before the first `sep`, or all of `s`.
+pub fn before(s: str, sep: str) -> str { slice(s, 0, s.find(sep) ?? s.len()) }
+
+/// Everything after the first `sep`, or nothing.
+pub fn after(s: str, sep: str) -> str {
+    let at = s.find(sep) ?? s.len()
+    if at == s.len() { "" } else { tail(s, at + sep.len()) }
+}
+
+/// The text between the first `open` at or after `from` and the next `close`.
+pub fn between(s: str, open: str, close: str, from: u64) -> Option<str> {
+    let start = s.find_from(open, from) ?? s.len()
+    if start == s.len() { return .None }
+    let inner = start + open.len()
+    let end = s.find_from(close, inner) ?? s.len()
+    if end == s.len() { return .None }
+    .Some(slice(s, inner, end))
+}
+
+pub fn contains_fold(s: str, needle: str) -> bool { (try std.text.find_fold_from(s, needle, 0)).is_ok() }
+
+/// Whether `needle` stands at byte `at`.
+pub fn has_at(s: str, needle: str, at: u64) -> bool {
+    if at + needle.len() > s.len() { return false }
+    for i in 0..needle.len() {
+        if s.byte(at + i) != needle.byte(i) { return false }
+    }
+    true
+}
+
+/// Splits on commas and newlines, trimming and dropping empty items.
+pub fn items(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in s.lines() {
+        for part in line.split(",") {
+            let p = part.trim()
+            if !p.is_empty() { out.push(p) }
+        }
+    }
+    out
+}
+
+pub fn push_unique(mut list: Vec<str>, item: str) {
+    if !item.is_empty() && !list.contains(item) { list.push(item.clone()) }
+}
+
+/// Lines that aren't blank or `#` comments, trimmed.
+pub fn entries(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in s.lines() {
+        let l = line.trim()
+        if !l.is_empty() && !l.starts_with("#") { out.push(l) }
+    }
+    out
+}
+
+pub fn count_words(s: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    for b in std.bytes.of_str(s) {
+        let space = std.text.is_ascii_space(b)
+        if !space && !inside { n += 1 }
+        inside = !space
+    }
+    n
+}
+
+pub fn count_lines(s: str) -> u64 { s.count("\n") + 1 }

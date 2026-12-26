@@ -1,0 +1,136 @@
+/// Target URLs: parsing user input and keeping every discovered link inside the target's origin.
+namespace vein.target
+
+pub struct Target {
+    /// Empty when the input had none: the caller probes `https`, then `http`.
+    pub scheme: str
+    /// Host with its port when that isn't the scheme's default.
+    pub host: str
+    /// Always starts and ends with `/`.
+    pub base: str = "/"
+}
+
+pub struct BadTarget { pub text: str }
+
+priv fn host_ok(host: str) -> bool {
+    if host.is_empty() || host.starts_with(":") { return false }
+    for b in std.bytes.of_str(host) {
+        let fine = std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' || b == ':' || b == '[' || b == ']' || b >= 128
+        if !fine { return false }
+    }
+    true
+}
+
+pub fn parse(text: str) -> Target fails { BadTarget } {
+    let input = text.trim()
+    let has_scheme = input.contains("://")
+    let scheme = if has_scheme { vein.text.before(input, "://").lower() } else { "" }
+    if has_scheme && scheme != "http" && scheme != "https" { fail BadTarget { text: input } }
+    let rest = if has_scheme { vein.text.after(input, "://") } else { input.clone() }
+    let bare = vein.text.before(vein.text.before(rest, "?"), "#")
+    let authority = vein.text.before(bare, "/").lower()
+    if !host_ok(authority) { fail BadTarget { text: input } }
+    let default_port = if scheme == "https" { ":443" } else if scheme == "http" { ":80" } else { "" }
+    let host = if !default_port.is_empty() && authority.ends_with(default_port) {
+        vein.text.slice(authority, 0, authority.len() - default_port.len())
+    } else {
+        authority.clone()
+    }
+    let path = vein.text.tail(bare, authority.len())
+    let base = if path.ends_with("/") { path } else { "$path/" }
+    Target { scheme, host, base }
+}
+
+pub fn Target.with_scheme(t: Target, scheme: str) -> Target { Target { scheme: scheme.clone(), ..t.clone() } }
+
+pub fn Target.origin(t: Target) -> str { "${t.scheme}://${t.host}" }
+
+pub fn Target.root(t: Target) -> str { "${t.scheme}://${t.host}${t.base}" }
+
+/// The URL of an absolute path on this origin.
+pub fn Target.at(t: Target, path: str) -> str { "${t.scheme}://${t.host}$path" }
+
+/// Host without its port.
+pub fn Target.hostname(t: Target) -> str {
+    if t.host.starts_with("[") { return t.host.clone() }
+    vein.text.before(t.host, ":")
+}
+
+/// Collapses `.` and `..` segments of an absolute path.
+priv fn squash(path: str) -> str {
+    let out: Vec<str> = []
+    let parts = path.split("/")
+    let last = parts.len() - 1
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        if p == ".." {
+            let _ = try out.pop()
+            if i == last { out.push("") }
+        } else if p == "." || (p.is_empty() && i > 0 && i < last) {
+            if i == last { out.push("") }
+        } else {
+            out.push(p)
+        }
+    }
+    let joined = std.text.join(out, "/")
+    if joined.starts_with("/") { joined } else { "/$joined" }
+}
+
+/// Turns a link found on `page` (an absolute path) into an absolute path on this origin.
+/// `.None` for other hosts, other schemes and anything that can't be a path.
+pub fn Target.resolve(t: Target, page: str, link: str) -> Option<str> {
+    let href = vein.text.before(vein.text.before(link.trim(), "?"), "#")
+    if href.is_empty() || href.len() > 512 { return .None }
+    let path = ""
+    if href.starts_with("//") || href.contains("://") {
+        let scheme = vein.text.before(href, "//").lower()
+        if scheme != "" && scheme != "http:" && scheme != "https:" { return .None }
+        let rest = vein.text.after(href, "//")
+        let host = vein.text.before(rest, "/")
+        if host.lower() != t.host { return .None }
+        path = vein.text.tail(rest, host.len())
+        if path.is_empty() { path = "/" }
+    } else if href.starts_with("/") {
+        path = href
+    } else {
+        if vein.text.before(href, "/").contains(":") { return .None }
+        let dir = (page.rfind("/") ?? 0) + 1
+        path = "${vein.text.slice(page, 0, std.num.min(dir, page.len()))}$href"
+    }
+    let clean = squash(path)
+    if is_path(clean) { .Some(clean) } else { .None }
+}
+
+/// Where a redirect goes: an absolute path, on this origin or another one.
+pub struct Hop { pub target: Target, pub path: str }
+
+/// Reads a `Location` header sent for `page`. The base stays the same.
+pub fn Target.redirect(t: Target, page: str, location: str) -> Option<Hop> {
+    let head = vein.text.before(vein.text.before(location.trim(), "?"), "#")
+    if head.starts_with("//") { head = "${t.scheme}:$head" }
+    if !head.contains("://") {
+        let .Some(path) = t.resolve(page, head) else { return .None }
+        return .Some(Hop { target: t.clone(), path })
+    }
+    let parsed: Option<Target> = try parse(head)
+    let .Some(other) = parsed else { return .None }
+    let rest = vein.text.after(head, "://")
+    let cut = rest.find("/") ?? rest.len()
+    let .Some(path) = other.resolve("/", if cut == rest.len() { "/" } else { vein.text.tail(rest, cut) }) else { return .None }
+    .Some(Hop { target: Target { base: t.base.clone(), ..other }, path })
+}
+
+/// Whether two targets are one site: the same host, give or take `www.`.
+pub fn Target.same_site(t: Target, other: Target) -> bool { without_www(t.host) == without_www(other.host) }
+
+priv fn without_www(host: str) -> str { if host.starts_with("www.") { vein.text.tail(host, 4) } else { host.clone() } }
+
+/// Whether every byte may appear in a request path: no spaces, controls, quotes or markup.
+pub fn is_path(path: str) -> bool {
+    for b in std.bytes.of_str(path) {
+        if b <= ' ' || b == 127 || b == '"' || b == '<' || b == '>' || b == '\\' || b == '`' || b == '{' || b == '}' || b == '|' || b == '^' {
+            return false
+        }
+    }
+    true
+}

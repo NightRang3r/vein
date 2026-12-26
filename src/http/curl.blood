@@ -1,0 +1,117 @@
+/// libcurl, called straight from Blood: no C shim.
+///
+/// `curl_easy_setopt` and `curl_easy_getinfo` are variadic, and ABIs disagree on where the variadic
+/// argument travels: Darwin arm64 reads it from the stack, x86-64 and Linux arm64 from the third
+/// integer register. The declarations below pass the value in every slot from the third register to
+/// the first stack word, so each ABI finds it where it looks and ignores the rest.
+namespace vein.http
+
+pub extern service Curl {
+    fn global_init(flags: i64) -> i32 = "curl_global_init";
+    fn easy_init() -> u64 = "curl_easy_init";
+    fn easy_setopt(h: u64, opt: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, v: u64) -> i32 = "curl_easy_setopt";
+    fn easy_getinfo(h: u64, opt: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, v: u64) -> i32 = "curl_easy_getinfo";
+    fn easy_reset(h: u64) = "curl_easy_reset";
+    fn easy_strerror(code: i32) -> u64 = "curl_easy_strerror";
+    fn slist_append(list: u64, text: u64) -> u64 = "curl_slist_append";
+    fn slist_free(list: u64) = "curl_slist_free_all";
+    fn multi_init() -> u64 = "curl_multi_init";
+    fn multi_add(m: u64, h: u64) -> i32 = "curl_multi_add_handle";
+    fn multi_remove(m: u64, h: u64) -> i32 = "curl_multi_remove_handle";
+    fn multi_perform(m: u64, running: u64) -> i32 = "curl_multi_perform";
+    fn multi_poll(m: u64, extra: u64, count: u32, timeout_ms: i32, ready: u64) -> i32 = "curl_multi_poll";
+    fn multi_info(m: u64, left: u64) -> u64 = "curl_multi_info_read";
+    @c_symbol("vein_on_body")
+    fn on_body() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>;
+}
+
+/// Raw C memory. `memcpy` in three shapes covers every read and write this slice needs.
+pub extern service Mem {
+    fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    fn copy(dst: u64, src: u64, len: u64) -> u64 = "memcpy";
+    fn load(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy";
+    fn load_words(@ptr mut dst: [u64], src: u64, len: u64) -> u64 = "memcpy";
+    fn store_words(dst: u64, @ptr src: [u64], len: u64) -> u64 = "memcpy";
+}
+
+/// A sink is `[used: u64][capacity: u64][bytes..]`, one per transfer slot.
+const SINK_HEAD: u64 = 16
+
+/// libcurl's write callback. A short count aborts the transfer, which is how the read limit works.
+@c_fn("vein_on_body")
+pub fn on_body(data: u64, size: u64, count: u64, sink: u64) -> u64 {
+    provide { Mem } {
+        let head: [u64; 2] = [0, 0]
+        let _ = Mem.load_words(mut head, sink, SINK_HEAD)
+        let given = size * count
+        let room = head[1] - head[0]
+        let take = if given < room { given } else { room }
+        let _ = Mem.copy(sink + SINK_HEAD + head[0], data, take)
+        let used: [u64; 1] = [head[0] + take]
+        let _ = Mem.store_words(sink, used, 8)
+        take
+    }
+}
+
+pub fn peek(addr: u64) -> u64 needs { Mem } {
+    let word: [u64; 1] = [0]
+    let _ = Mem.load_words(mut word, addr, 8)
+    word[0]
+}
+
+pub fn poke(addr: u64, value: u64) needs { Mem } {
+    let word: [u64; 1] = [value]
+    let _ = Mem.store_words(addr, word, 8)
+}
+
+pub fn read_bytes(addr: u64, len: u64) -> Vec<u8> needs { Mem } {
+    let out = Vec.zeroed_u8(len)
+    if len > 0 { let _ = Mem.load(mut out, addr, len) }
+    out
+}
+
+/// Reads a NUL-terminated string in words, never crossing a 4 KiB page before the NUL is ruled out.
+pub fn read_cstr(addr: u64) -> str needs { Mem } {
+    if addr == 0 { return "" }
+    let out: Vec<u8> = []
+    let at = addr
+    while out.len() < 65536 {
+        let page_left = 4096 - at % 4096
+        let chunk = read_bytes(at, if page_left < 64 { page_left } else { 64 })
+        for b in chunk {
+            if b == 0 { return std.text.from_utf8_lossy(out) }
+            out.push(b)
+        }
+        at += chunk.len()
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn setopt(h: u64, opt: u32, value: u64) needs { Curl } {
+    let _ = Curl.easy_setopt(h, opt, value, value, value, value, value, value, value)
+}
+
+/// libcurl copies string options, so the arena may go away right after the call.
+pub fn setopt_str(h: u64, opt: u32, value: str) needs { Curl } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(value) ?? c""
+        setopt(h, opt, c.as_ptr())
+    }
+}
+
+pub fn getinfo(h: u64, info: u32, scratch: u64) -> u64 needs { Curl, Mem } {
+    poke(scratch, 0)
+    let _ = Curl.easy_getinfo(h, info, scratch, scratch, scratch, scratch, scratch, scratch, scratch)
+    peek(scratch)
+}
+
+pub fn header_list(lines: Vec<str>) -> u64 needs { Curl } {
+    let list: u64 = 0
+    for line in lines {
+        provide { std.mem.Arena } {
+            let c = std.ffi.CStr.from_str(line) ?? c""
+            if c.len() > 0 { list = Curl.slist_append(list, c.as_ptr()) }
+        }
+    }
+    list
+}

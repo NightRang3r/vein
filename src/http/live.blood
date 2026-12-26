@@ -1,0 +1,346 @@
+/// The live transport: one libcurl multi handle driving every connection from a single thread.
+namespace vein.http
+
+pub struct Config {
+    pub concurrency: u64 = 25
+    pub rate_limit: u64 = 150
+    pub timeout_ms: u64 = 10_000
+    pub retries: u64 = 1
+    pub max_body: u64 = 1_048_576
+    pub user_agent: str = "vein"
+    pub headers: Vec<str> = []
+    pub proxy: str = ""
+    /// Never requested from the target, whoever asks.
+    pub excluded: vein.target.Excluded = vein.target.Excluded.none()
+}
+
+pub const EXCLUDED: str = "excluded by -exclude-path"
+
+const API_MAX_BODY: u64 = 1_048_576
+const MAX_THROTTLE_RETRIES: u64 = 4
+
+const OPT_WRITEDATA: u32 = 10001
+const OPT_URL: u32 = 10002
+const OPT_PROXY: u32 = 10004
+const OPT_USERAGENT: u32 = 10018
+const OPT_HTTPHEADER: u32 = 10023
+const OPT_CUSTOMREQUEST: u32 = 10036
+const OPT_HEADER: u32 = 42
+const OPT_NOBODY: u32 = 44
+const OPT_FOLLOWLOCATION: u32 = 52
+const OPT_POSTFIELDSIZE: u32 = 60
+const OPT_FRESH_CONNECT: u32 = 74
+const OPT_SSL_VERIFYPEER: u32 = 64
+const OPT_MAXREDIRS: u32 = 68
+const OPT_SSL_VERIFYHOST: u32 = 81
+const OPT_NOSIGNAL: u32 = 99
+const OPT_ACCEPT_ENCODING: u32 = 10102
+const OPT_TIMEOUT_MS: u32 = 155
+const OPT_CONNECTTIMEOUT_MS: u32 = 156
+const OPT_COPYPOSTFIELDS: u32 = 10165
+const OPT_CERTINFO: u32 = 172
+const OPT_NOPROXY: u32 = 10177
+const OPT_PATH_AS_IS: u32 = 234
+const OPT_PROXY_SSL_VERIFYPEER: u32 = 248
+const OPT_PROXY_SSL_VERIFYHOST: u32 = 249
+const OPT_SUPPRESS_CONNECT_HEADERS: u32 = 265
+const OPT_WRITEFUNCTION: u32 = 20011
+
+const INFO_RESPONSE_CODE: u32 = 0x200002
+const INFO_HEADER_SIZE: u32 = 0x20000B
+const INFO_HTTP_VERSION: u32 = 0x20002E
+const INFO_PRIMARY_IP: u32 = 0x100020
+const INFO_CERTINFO: u32 = 0x400022
+const INFO_LENGTH_T: u32 = 0x60000F
+const INFO_TOTAL_TIME_T: u32 = 0x600032
+
+const CURLE_WRITE_ERROR: u64 = 23
+
+priv struct Slot {
+    easy: u64
+    sink: u64
+    headers: u64 = 0
+    active: bool = false
+    req: Request = Request { url: "" }
+}
+
+priv struct State {
+    config: Config
+    multi: u64 = 0
+    scratch: u64 = 0
+    slots: Vec<Slot> = []
+    queue: std.VecDeque<Request> = std.VecDeque.new()
+    active: u64 = 0
+    /// Earliest time the next target request may start, and the current spacing between them.
+    next_ns: u64 = 0
+    spacing_ns: u64 = 0
+    /// The spacing the user asked for, and answers since the target last complained.
+    usual_ns: u64 = 0
+    calm: u64 = 0
+    /// When the current pace began, and the requests sent by then.
+    mark_ns: u64 = 0
+    mark_requests: u64 = 0
+    refused: std.VecDeque<Response> = std.VecDeque.new()
+    stats: Stats = Stats {}
+}
+
+priv fn start(config: Config) -> Mutex<State> needs { Curl, Mem } {
+    let _ = Curl.global_init(3)
+    let spacing: u64 = if config.rate_limit == 0 { 0 } else { 1_000_000_000 / config.rate_limit }
+    let state = State { config: config.clone(), multi: Curl.multi_init(), scratch: Mem.calloc(1, 64), spacing_ns: spacing, usual_ns: spacing, mark_ns: std.perf.now_ns() }
+    for _ in 0..std.num.max(state.config.concurrency, 1) {
+        let room = std.num.max(state.config.max_body, API_MAX_BODY) + 65_536
+        let sink = Mem.calloc(1, room + SINK_HEAD)
+        poke(sink + 8, room)
+        state.slots.push(Slot { easy: Curl.easy_init(), sink })
+    }
+    Mutex.new(move state)
+}
+
+priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
+    let h = s.slots[at].easy
+    let sink = s.slots[at].sink
+    let target = req.lane == .Target
+    poke(sink, 0)
+    poke(sink + 8, (if target { s.config.max_body } else { std.num.max(s.config.max_body, API_MAX_BODY) }) + 65_536)
+    Curl.easy_reset(h)
+    setopt_str(h, OPT_URL, req.url)
+    setopt(h, OPT_NOSIGNAL, 1)
+    setopt(h, OPT_HEADER, 1)
+    setopt(h, OPT_SUPPRESS_CONNECT_HEADERS, 1)
+    setopt(h, OPT_PATH_AS_IS, 1)
+    setopt(h, OPT_WRITEFUNCTION, Curl.on_body().raw())
+    setopt(h, OPT_WRITEDATA, sink)
+    setopt_str(h, OPT_ACCEPT_ENCODING, "")
+    let timeout = if req.timeout_ms > 0 { req.timeout_ms } else { s.config.timeout_ms }
+    setopt(h, OPT_TIMEOUT_MS, timeout)
+    setopt(h, OPT_CONNECTTIMEOUT_MS, timeout)
+    let lines = req.headers.clone()
+    if target {
+        setopt(h, OPT_SSL_VERIFYPEER, 0)
+        setopt(h, OPT_SSL_VERIFYHOST, 0)
+        setopt_str(h, OPT_USERAGENT, s.config.user_agent)
+        if !s.config.proxy.is_empty() {
+            setopt_str(h, OPT_PROXY, s.config.proxy)
+            setopt(h, OPT_PROXY_SSL_VERIFYPEER, 0)
+            setopt(h, OPT_PROXY_SSL_VERIFYHOST, 0)
+        }
+        for line in s.config.headers { lines.push(line.clone()) }
+    } else {
+        setopt_str(h, OPT_USERAGENT, "vein")
+        // TLS hides keys from a proxy named in the environment. Plain http is a local model server.
+        if !req.url.starts_with("https://") { setopt_str(h, OPT_NOPROXY, "*") }
+    }
+    if req.follow > 0 {
+        setopt(h, OPT_FOLLOWLOCATION, 1)
+        setopt(h, OPT_MAXREDIRS, req.follow)
+    }
+    if req.want_cert {
+        setopt(h, OPT_CERTINFO, 1)
+        // Certificates are only reported for a handshake, not for a reused connection.
+        setopt(h, OPT_FRESH_CONNECT, 1)
+    }
+    if req.method == "HEAD" { setopt(h, OPT_NOBODY, 1) }
+    if !req.body.is_empty() {
+        setopt(h, OPT_POSTFIELDSIZE, req.body.len())
+        setopt_str(h, OPT_COPYPOSTFIELDS, req.body)
+        lines.push("Expect:")
+    }
+    if req.method != "GET" && req.method != "HEAD" { setopt_str(h, OPT_CUSTOMREQUEST, req.method) }
+    let list = header_list(lines)
+    if list != 0 { setopt(h, OPT_HTTPHEADER, list) }
+    s.slots[at].headers = list
+    s.slots[at].active = true
+    s.slots[at].req = req
+    let _ = Curl.multi_add(s.multi, h)
+    s.active += 1
+    s.stats.requests += 1
+}
+
+/// Starts queued requests while slots and the rate limit allow.
+priv fn fill(mut s: State) needs { Curl, Mem } {
+    while s.active < s.slots.len() {
+        let limited = s.queue.front() is .Some(front) && front.lane == .Target && s.spacing_ns > 0
+        if limited {
+            let now = std.perf.now_ns()
+            // Allow a tenth of a second of catch-up so short stalls don't lower the average rate.
+            let floor = if now > 100_000_000 { now - 100_000_000 } else { 0 }
+            if s.next_ns < floor { s.next_ns = floor }
+            if s.next_ns > now { return }
+            s.next_ns += s.spacing_ns
+        }
+        let .Some(req) = s.queue.pop_front() else { return }
+        let free = s.slots.find_index({ slot => !slot.active }) ?? 0
+        begin(mut s, free, move req)
+    }
+}
+
+priv fn protocol_name(code: u64) -> str {
+    match code {
+        1 => "HTTP/1.0",
+        2 => "HTTP/1.1",
+        3 => "HTTP/2",
+        30 => "HTTP/3",
+        _ => "",
+    }
+}
+
+/// `struct curl_certinfo { int num; struct curl_slist **certs; }`, leaf certificate first.
+priv fn read_cert(h: u64, scratch: u64) -> Vec<str> needs { Curl, Mem } {
+    let out: Vec<str> = []
+    let info = getinfo(h, INFO_CERTINFO, scratch)
+    if info == 0 || (peek(info) & 0xFFFF_FFFF) == 0 { return out }
+    let node = peek(peek(info + 8))
+    while node != 0 && out.len() < 64 {
+        let line = read_cstr(peek(node))
+        if !line.starts_with("Cert:") { out.push(line) }
+        node = peek(node + 8)
+    }
+    out
+}
+
+priv fn finish(mut s: State, at: u64, code: u64) -> Response needs { Curl, Mem } {
+    let h = s.slots[at].easy
+    let sink = s.slots[at].sink
+    let used = peek(sink)
+    let raw = read_bytes(sink + SINK_HEAD, used)
+    let head_len = std.num.min(getinfo(h, INFO_HEADER_SIZE, s.scratch), used)
+    let truncated = code == CURLE_WRITE_ERROR
+    let failed = code != 0 && !truncated
+    let bytes = raw.view_of()
+    let body = std.text.from_utf8_lossy(bytes[head_len..])
+    let announced = getinfo(h, INFO_LENGTH_T, s.scratch)
+    let length = if truncated && announced.to_i64() > 0 { announced } else { used - head_len }
+    let req = s.slots[at].req.clone()
+    let resp = Response {
+        tag: req.tag,
+        url: req.url.clone(),
+        method: req.method.clone(),
+        status: getinfo(h, INFO_RESPONSE_CODE, s.scratch),
+        headers: parse_headers(std.text.from_utf8_lossy(bytes[..head_len])),
+        body,
+        raw: if req.want_raw { bytes[head_len..].to_vec() } else { [] },
+        length,
+        truncated,
+        error: if failed { read_cstr(Curl.easy_strerror(code.to_i32())) } else { "" },
+        ip: read_cstr(getinfo(h, INFO_PRIMARY_IP, s.scratch)),
+        protocol: protocol_name(getinfo(h, INFO_HTTP_VERSION, s.scratch)),
+        elapsed_ms: getinfo(h, INFO_TOTAL_TIME_T, s.scratch) / 1000,
+        cert: if req.want_cert { read_cert(h, s.scratch) } else { [] },
+    }
+    let _ = Curl.multi_remove(s.multi, h)
+    if s.slots[at].headers != 0 { Curl.slist_free(s.slots[at].headers) }
+    s.slots[at].headers = 0
+    s.slots[at].active = false
+    s.active -= 1
+    resp
+}
+
+/// Slows down and requeues when the target asks for it, and recovers later. Answers whether the request was requeued.
+priv fn back_off(mut s: State, req: Request, resp: Response) -> bool {
+    if req.lane != .Target { return false }
+    if resp.status != 429 {
+        s.calm += 1
+        // Speed up again in small steps once the target has been fine for a while.
+        if s.calm % 50 == 0 && s.spacing_ns > s.usual_ns { s.spacing_ns = std.num.max(s.spacing_ns * 4 / 5, s.usual_ns) }
+        return false
+    }
+    s.calm = 0
+    s.stats.throttled += 1
+    if req.attempt >= MAX_THROTTLE_RETRIES { return false }
+    let asked = std.num.parse_u64(resp.header("retry-after")) ?? 1
+    let wait_ns = std.num.clamp(asked, 1, 30) * 1_000_000_000
+    s.next_ns = std.num.max(s.next_ns, std.perf.now_ns() + wait_ns)
+    s.spacing_ns = std.num.clamp(s.spacing_ns * 2, 5_000_000, 1_000_000_000)
+    s.queue.push_front(Request { attempt: req.attempt + 1, ..req.clone() })
+    true
+}
+
+/// Reaps one finished transfer. Retried ones are requeued and answer `.None`.
+priv fn reap(mut s: State) -> Option<Response> needs { Curl, Mem } {
+    while true {
+        let msg = Curl.multi_info(s.multi, s.scratch + 8)
+        if msg == 0 { return .None }
+        let easy = peek(msg + 8)
+        let code = peek(msg + 16) & 0xFFFF_FFFF
+        let at = s.slots.find_index({ slot => slot.easy == easy }) ?? 0
+        let req = s.slots[at].req.clone()
+        let resp = finish(mut s, at, code)
+        if !resp.ok() && req.attempt < s.config.retries {
+            s.queue.push_front(Request { attempt: req.attempt + 1, ..req })
+            continue
+        }
+        if back_off(mut s, req, resp) { continue }
+        if !resp.ok() { s.stats.errors += 1 }
+        return .Some(resp)
+    }
+    .None
+}
+
+priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem } {
+    if s.refused.pop_front() is .Some(r) { return .Some(r) }
+    let until = std.perf.now_ns() + limit_ms * 1_000_000
+    while s.active > 0 || s.queue.len() > 0 {
+        fill(mut s)
+        let _ = Curl.multi_perform(s.multi, s.scratch + 16)
+        if reap(mut s) is .Some(resp) { return .Some(resp) }
+        let now = std.perf.now_ns()
+        if limit_ms > 0 && now >= until { return .None }
+        let waiting = s.queue.len() > 0 && s.active < s.slots.len()
+        let wait_ms: u64 = if waiting && s.next_ns > now { std.num.clamp((s.next_ns - now) / 1_000_000, 1, 200) } else { 200 }
+        let _ = Curl.multi_poll(s.multi, 0, 0, wait_ms.to_i32(), s.scratch + 24)
+    }
+    .None
+}
+
+pub layer Http.Live(move config: Config): Http needs { Curl, Mem } {
+    let state: Mutex<State> = start(config)
+
+    fn submit(move req: Request) {
+        state.with { mut s =>
+            if req.lane == .Target && s.config.excluded.covers(path_of(req.url)) {
+                s.refused.push_back(Response { tag: req.tag, url: req.url.clone(), method: req.method.clone(), error: EXCLUDED })
+            } else {
+                s.queue.push_back(move req)
+            }
+        }
+    }
+
+    fn poll() -> Option<Response> { state.with { mut s => step(mut s, 0) } }
+
+    fn wait(ms: u64) -> Option<Response> { state.with { mut s => step(mut s, ms) } }
+
+    fn hold(ms: u64, slower: bool) -> u64 {
+        state.with { mut s =>
+            let now = std.perf.now_ns()
+            // The limit may be far above what was really sent, or absent.
+            let sent = std.num.max(s.stats.requests - s.mark_requests, 1)
+            let real = (now - s.mark_ns) / sent
+            if slower { s.usual_ns = std.num.clamp(std.num.max(s.usual_ns, if sent >= 50 { real } else { 0 }) * 2, 10_000_000, 1_000_000_000) }
+            s.spacing_ns = s.usual_ns
+            s.next_ns = now + ms * 1_000_000
+            s.mark_ns = s.next_ns
+            s.mark_requests = s.stats.requests
+            1_000_000_000 / std.num.max(s.usual_ns, 1)
+        }
+    }
+
+    fn pending() -> u64 { state.with { mut s => s.queue.len() + s.active + s.refused.len() } }
+
+    fn clear() {
+        state.with { mut s =>
+            s.queue.clear()
+            s.refused.clear()
+            for i in 0..s.slots.len() {
+                if !s.slots[i].active { continue }
+                let _ = Curl.multi_remove(s.multi, s.slots[i].easy)
+                if s.slots[i].headers != 0 { Curl.slist_free(s.slots[i].headers) }
+                s.slots[i].headers = 0
+                s.slots[i].active = false
+            }
+            s.active = 0
+        }
+    }
+
+    fn stats() -> Stats { state.with { mut s => s.stats } }
+}

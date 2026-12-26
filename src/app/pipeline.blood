@@ -1,0 +1,217 @@
+/// One target from fingerprint to findings.
+namespace vein.app
+
+pub struct Plan {
+    pub options: vein.cli.Options
+    pub rules: vein.scan.Rules
+    pub signatures: Vec<vein.fingerprint.Signature>
+    pub wappalyzer: vein.wappalyzer.Engine
+    pub lists: vein.wordlist.Options
+    pub ai: Option<vein.ai.Client>
+    pub excluded: vein.target.Excluded
+    /// Clock reading at which to stop, 0 for never.
+    pub deadline: u64
+    /// Targets an earlier run left unfinished.
+    pub resumed: Vec<vein.scan.Saved>
+}
+
+pub struct Outcome {
+    pub found: u64 = 0
+    pub reached: bool = true
+    /// Set when the target wasn't finished.
+    pub saved: Option<vein.scan.Saved> = .None
+    /// Whether the user or the time limit ended the whole run.
+    pub over: bool = false
+}
+
+const INTERRUPTED: str = "interrupted"
+const OUT_OF_TIME: str = "the time limit is up"
+
+/// Runs the engine until it's done, Ctrl+C is pressed or time is up. Signals are only taken over
+/// here, so everywhere else Ctrl+C ends the program at once as usual.
+priv fn drive(mut engine: vein.scan.Engine, deadline: u64) needs {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Signals
+} {
+    match try std.sys.Signals.open([.Int, .Term, .Hup]) {
+        .Ok(watcher) => {
+            while engine.step() {
+                let caught: Option<Option<std.sys.Signal>> = try std.sys.Signals.try_recv(watcher)
+                if caught is .Some(.Some(_)) { engine.stop(INTERRUPTED) }
+                if deadline > 0 && std.sys.Clock.now() >= deadline { engine.stop(OUT_OF_TIME) }
+            }
+            let _: Option<()> = try std.sys.Signals.close(move watcher)
+        }
+        .Err(_) => {
+            while engine.step() {
+                if deadline > 0 && std.sys.Clock.now() >= deadline { engine.stop(OUT_OF_TIME) }
+            }
+        }
+    }
+}
+
+const MAX_REDIRECTS: u64 = 10
+
+/// The target a scan should use: `https` over `http` when the user didn't say, then wherever the
+/// front page redirects. Without `anywhere` that is limited to the same site, and never from `https`
+/// the user asked for down to `http`.
+pub fn settle(given: vein.target.Target, anywhere: bool, own_headers: bool) -> vein.target.Target needs { vein.http.Http, vein.console.Console } {
+    let open = given.scheme.is_empty()
+    let t = if open { given.with_scheme("https") } else { given.clone() }
+    let path = t.base.clone()
+    let r = vein.http.fetch(vein.http.Request.get(t.at(path)))
+    if !r.ok() && open {
+        t = given.with_scheme("http")
+        r = vein.http.fetch(vein.http.Request.get(t.at(path)))
+    }
+    let start = t.origin()
+    let seen: Set<str> = Set.new()
+    while r.ok() && r.status >= 300 && r.status < 400 {
+        let _ = seen.insert(t.at(path))
+        let .Some(hop) = t.redirect(path, r.header("location")) else { break }
+        let url = hop.target.at(hop.path)
+        if seen.len() > MAX_REDIRECTS || seen.contains(url) { break }
+        let moves = hop.target.origin() != t.origin()
+        let shown = vein.console.printable(url, 200)
+        let site = t.same_site(hop.target)
+        if moves && !anywhere {
+            if !site {
+                vein.console.warn("${t.root()} redirects to $shown, which is another host and stays out of scope. Use -follow-redirects to scan it")
+                break
+            }
+            if hop.target.scheme == "http" && t.scheme == "https" && !open {
+                vein.console.warn("${t.root()} redirects to $shown, which is not encrypted. Use -follow-redirects to scan it")
+                break
+            }
+        }
+        if moves && !site && own_headers { vein.console.warn("Sending your -header values to ${hop.target.host}") }
+        let next = vein.http.fetch(vein.http.Request.get(url))
+        if !next.ok() {
+            vein.console.warn("${t.root()} redirects to $shown, which can't be reached: ${next.error}")
+            break
+        }
+        if moves {
+            t = hop.target.clone()
+            // Another host has its own layout, so a base from the old one means nothing there.
+            if !site && t.base != "/" { t.base = vein.text.slice(hop.path, 0, (hop.path.rfind("/") ?? 0) + 1) }
+        }
+        path = hop.path.clone()
+        r = next
+    }
+    if t.origin() != start { vein.console.info("$start redirects to ${t.root()}, scanning that") }
+    t
+}
+
+priv fn describe(p: vein.fingerprint.Profile) needs { vein.console.Console } {
+    let names: Vec<str> = []
+    let extras: Vec<str> = []
+    for t in p.techs {
+        if t.category == "service" || t.category == "library" { extras.push(t.label()) } else { names.push("${t.label()} (${t.confidence}%)") }
+    }
+    if names.is_empty() { vein.console.info("No technologies identified") } else { vein.console.info("Technologies: ${vein.console.printable(std.text.join(names, ", "), 600)}") }
+    if !extras.is_empty() { vein.console.info("Libraries and services: ${vein.console.printable(std.text.join(extras, ", "), 400)}") }
+    for t in p.techs { vein.console.verbose("${t.name}: ${std.text.join(t.evidence, "; ")}") }
+    if !p.favicon.is_empty() { vein.console.verbose("Favicon hash: ${p.favicon}") }
+    if p.case_insensitive { vein.console.info("Paths ignore case, skipping case variants") }
+    if !p.paths.is_empty() { vein.console.info("The target mentions ${p.paths.len()} paths") }
+}
+
+priv fn ask(c: vein.ai.Client, t: vein.target.Target, p: vein.fingerprint.Profile, findings: Vec<vein.scan.Finding>, sources: Vec<vein.wordlist.Source>, count: u64) -> Vec<str> needs { vein.http.Http, vein.console.Console } {
+    vein.console.info("Generating paths with ${c.provider.id} (${c.provider.model})")
+    let found = [vein.ai.Found { path: f.path.clone(), status: f.status, title: f.title.clone() } for f in findings]
+    let used = [s.name.clone() for s in sources]
+    match try vein.ai.generate(c, t, p, found, used, count) {
+        .Ok(paths) => paths,
+        .Err(e) => {
+            vein.console.warn("AI generation failed: ${e.why}")
+            []
+        }
+    }
+}
+
+priv fn ai_source(words: Vec<str>, round: u64) -> vein.wordlist.Source {
+    vein.wordlist.Source { name: "ai", reason: "generated for this target, round $round", words: words.clone(), absolute: true }
+}
+
+priv fn show_sources(sources: Vec<vein.wordlist.Source>, extensions: Vec<str>, rate: u64) needs { vein.console.Console } {
+    for s in sources { vein.console.info("Wordlist ${s.name}: ${s.words.len()} words (${s.reason})") }
+    if !extensions.is_empty() { vein.console.info("Extensions: ${std.text.join(extensions, ", ")}") }
+    let total: u64 = 0
+    for s in sources { total += s.words.len() }
+    let seconds = if rate == 0 { 0 } else { total / rate }
+    if seconds >= 60 { vein.console.info("About $total requests, ${seconds / 60 + 1} minutes at $rate per second. Best matches go first, -max-words cuts the rest") }
+}
+
+pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Signals
+} fails { Halt } {
+    let o = plan.options.clone()
+    let board = vein.fingerprint.Board.new(plan.signatures.clone()).with_wappalyzer(plan.wappalyzer.clone())
+    for id in o.tech { board.assume(vein.text.before(id, ":").lower(), vein.text.after(id, ":")) }
+    let profile = vein.fingerprint.Profile {}
+    if o.no_fingerprint {
+        profile.techs = board.verdict()
+    } else {
+        vein.console.info("Fingerprinting ${t.root()}")
+        profile = vein.fingerprint.run(t, mut board, o.fp_level)
+        if !profile.error.is_empty() {
+            vein.console.error("Could not connect to ${t.root()}: ${profile.error}")
+            return Outcome { reached: false }
+        }
+        describe(profile)
+    }
+    if o.fp_only {
+        let plain = if o.jsonl { vein.report.profile_json(t, profile) } else { vein.report.profile_line(t, profile) }
+        vein.report.emit(plain, plain, o.output)
+        return Outcome {}
+    }
+
+    let sources = match try vein.wordlist.plan(t, profile, plan.lists) {
+        .Ok(s) => s,
+        .Err(bad) => { fail halt("wordlist ${bad.name}: ${bad.why}") }
+    }
+    let earlier: Option<vein.scan.Saved> = .None
+    for s in plan.resumed { if s.root == t.root() { earlier = .Some(s.clone()) } }
+    if plan.ai is .Some(client) {
+        let paid = if earlier is .Some(s) { s.ai.clone() } else { [] }
+        let words = if paid.is_empty() { ask(client, t, profile, [], sources, o.ai_count) } else { paid }
+        let ordered: Vec<vein.wordlist.Source> = []
+        // Right after what the target itself mentions, ahead of every stock list.
+        for s in sources { if s.absolute { ordered.push(s.clone()) } }
+        if !words.is_empty() { ordered.push(ai_source(words, 1)) }
+        for s in sources { if !s.absolute { ordered.push(s.clone()) } }
+        sources = ordered
+    }
+    if o.words_only {
+        for p in vein.wordlist.paths(t, sources, profile.case_insensitive, o.max_words) {
+            if !plan.excluded.covers(p) { vein.report.emit(p, p, o.output) }
+        }
+        return Outcome {}
+    }
+    show_sources(sources, o.extensions, o.rate_limit)
+
+    let engine = vein.scan.Engine.new(t, move profile, move board, plan.lists, vein.scan.Options {
+        rules: plan.rules.clone(), calibrate: o.calibrate, adaptive: o.adaptive, mutations: o.mutations,
+        recursive: o.recursive, depth: o.depth, max_words: o.max_words, max_errors: o.max_host_error,
+        window: o.concurrency * 2, keep_session: carries_session(o.headers), excluded: plan.excluded.clone(),
+    })
+    if earlier is .Some(s) {
+        vein.console.info("Resuming ${t.root()}: ${s.done.len()} paths done, reading ${s.marks.len()} findings again")
+        engine.resume(s)
+    }
+    for s in sources { engine.add(s) }
+    drive(mut engine, plan.deadline)
+    if plan.ai is .Some(client) {
+        for round in 2..o.ai_rounds + 1 {
+            if !engine.stopped.is_empty() || engine.findings.is_empty() { break }
+            let words = ask(client, t, engine.profile, engine.findings, engine.sources, o.ai_count)
+            if words.is_empty() { break }
+            engine.add(ai_source(words, round))
+            drive(mut engine, plan.deadline)
+        }
+    }
+    if engine.stopped.is_empty() { return Outcome { found: engine.findings.len() } }
+    let over = engine.stopped == INTERRUPTED || engine.stopped == OUT_OF_TIME
+    let line = "Stopped scanning ${t.host}: ${engine.stopped}"
+    if over { vein.console.warn(line) } else { vein.console.error(line) }
+    Outcome { found: engine.findings.len(), saved: .Some(engine.saved()), over }
+}

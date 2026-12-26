@@ -1,0 +1,138 @@
+/// The typed options the rest of the program reads.
+namespace vein.cli
+
+pub struct Options {
+    pub targets: Vec<str>
+    pub list: str
+    pub exclude_paths: Vec<str>
+    pub resume: str
+    pub max_time: str
+    pub fp_level: u64
+    pub fp_only: bool
+    pub no_fingerprint: bool
+    pub tech: Vec<str>
+    pub signatures: Vec<str>
+    pub tech_list: bool
+    pub wordlists: Vec<str>
+    pub append: Vec<str>
+    pub exclude: Vec<str>
+    pub extensions: Vec<str>
+    pub seclists: str
+    pub max_words: u64
+    pub mutations: bool
+    pub words_only: bool
+    pub wordlist_list: bool
+    pub ai: bool
+    pub ai_provider: str
+    pub ai_model: str
+    pub ai_url: str
+    pub ai_count: u64
+    pub ai_rounds: u64
+    pub auth: str
+    pub ai_list: bool
+    pub match_code: str
+    pub match_length: str
+    pub match_words: str
+    pub match_string: str
+    pub filter_code: str
+    pub filter_length: str
+    pub filter_words: str
+    pub filter_string: str
+    pub calibrate: bool
+    pub recursive: bool
+    pub depth: u64
+    pub adaptive: bool
+    pub output: str
+    pub jsonl: bool
+    pub csv: bool
+    pub silent: bool
+    pub color: bool
+    pub headers: Vec<str>
+    pub user_agent: str
+    pub proxy: str
+    pub follow: bool
+    pub rate_limit: u64
+    pub concurrency: u64
+    pub timeout: u64
+    pub retries: u64
+    pub max_host_error: u64
+    pub max_body: u64
+    pub update: bool
+    pub library: str
+    pub check_updates: bool
+    pub verbose: bool
+    pub debug: bool
+    pub stats: bool
+    pub stats_interval: u64
+    pub version: bool
+    pub help: bool
+}
+
+pub fn Options.from(v: Values) -> Options {
+    Options {
+        targets: v.list("target"),
+        list: v.text("list"),
+        exclude_paths: v.list("exclude-path"),
+        resume: v.text("resume"),
+        max_time: v.text("max-time"),
+        fp_level: std.num.clamp(v.number("fp-level"), 1, 3),
+        fp_only: v.on("fp-only"),
+        no_fingerprint: v.on("no-fingerprint"),
+        tech: v.list("tech"),
+        signatures: v.list("signatures"),
+        tech_list: v.on("tech-list"),
+        wordlists: v.list("wordlist"),
+        append: v.list("append-wordlist"),
+        exclude: v.list("exclude-wordlist"),
+        extensions: v.list("extensions"),
+        seclists: v.text("seclists"),
+        max_words: v.number("max-words"),
+        mutations: !v.on("no-mutations"),
+        words_only: v.on("words-only"),
+        wordlist_list: v.on("wordlist-list"),
+        ai: v.on("ai"),
+        ai_provider: v.text("ai-provider").lower(),
+        ai_model: v.text("ai-model"),
+        ai_url: v.text("ai-url"),
+        ai_count: std.num.clamp(v.number("ai-count"), 1, 1000),
+        ai_rounds: std.num.clamp(v.number("ai-rounds"), 1, 10),
+        auth: v.text("auth").lower(),
+        ai_list: v.on("ai-list"),
+        match_code: v.text("match-code"),
+        match_length: v.text("match-length"),
+        match_words: v.text("match-word-count"),
+        match_string: v.text("match-string"),
+        filter_code: v.text("filter-code"),
+        filter_length: v.text("filter-length"),
+        filter_words: v.text("filter-word-count"),
+        filter_string: v.text("filter-string"),
+        calibrate: !v.on("no-auto-calibration"),
+        recursive: v.on("recursive"),
+        depth: v.number("depth"),
+        adaptive: !v.on("no-adaptive"),
+        output: v.text("output"),
+        jsonl: v.on("jsonl"),
+        csv: v.on("csv"),
+        silent: v.on("silent"),
+        color: !v.on("no-color"),
+        headers: v.list("header"),
+        user_agent: v.text("user-agent"),
+        proxy: v.text("proxy"),
+        follow: v.on("follow-redirects"),
+        rate_limit: v.number("rate-limit"),
+        concurrency: std.num.clamp(v.number("concurrency"), 1, 500),
+        timeout: std.num.max(v.number("timeout"), 1),
+        retries: v.number("retries"),
+        max_host_error: v.number("max-host-error"),
+        max_body: std.num.clamp(v.number("response-size-read"), 1024, 67_108_864),
+        update: v.on("update-wordlists"),
+        library: v.text("update-directory"),
+        check_updates: !v.on("disable-update-check"),
+        verbose: v.on("verbose"),
+        debug: v.on("debug"),
+        stats: v.on("stats"),
+        stats_interval: std.num.max(v.number("stats-interval"), 1),
+        version: v.on("version"),
+        help: v.on("help"),
+    }
+}

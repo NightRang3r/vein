@@ -1,0 +1,177 @@
+/// Wappalyzer's pattern syntax: a case-insensitive regular expression with `\;`-separated tags,
+/// such as `jquery-([\d.]+)\.js\;version:\1\;confidence:50`.
+namespace vein.wappalyzer
+
+pub struct Pattern {
+    /// Empty matches presence alone.
+    pub regex: str
+    pub confidence: u64 = 100
+    /// Template with `\1` references and an optional `\1?yes:no` choice.
+    pub version: str = ""
+}
+
+pub fn Pattern.parse(text: str) -> Pattern {
+    let parts = text.split("\\;")
+    let out = Pattern { regex: parts[0].clone() }
+    for i in 1..parts.len() {
+        let value = vein.text.after(parts[i], ":")
+        if parts[i].starts_with("version:") { out.version = value.clone() }
+        if parts[i].starts_with("confidence:") { out.confidence = std.num.min(std.num.parse_u64(value) ?? 100, 100) }
+    }
+    out
+}
+
+pub struct Hit { pub hit: bool, pub version: str = "" }
+
+/// The engine wants a literal `-` next to a class such as `\w` escaped.
+priv fn repair(text: str) -> str {
+    text.replace("\\w-.", "\\w\\-.").replace("\\.-\\w", "\\.\\-\\w")
+}
+
+/// Runs in linear time whatever the text, so a hostile page can't stall it. The few patterns that
+/// need lookaround are refused and never hit, as in the Go port.
+pub fn Pattern.test(p: Pattern, text: str) -> Hit {
+    if p.regex.is_empty() { return Hit { hit: true } }
+    let compiled: Option<regex.Matcher> = try regex.Matcher.compile("(?i)${repair(p.regex)}", regex.CompileOptions { budget: .Runtime })
+    let .Some(m) = compiled else { return Hit { hit: false } }
+    if p.version.is_empty() { return Hit { hit: regex.is_match(m, text) } }
+    let .Some(c) = m.captures(text) else { return Hit { hit: false } }
+    let groups: Vec<str> = []
+    for i in 1..c.len() { groups.push((c.text(text, i) ?? "").clone()) }
+    Hit { hit: true, version: version_from(p.version, groups) }
+}
+
+pub fn version_from(template: str, groups: Vec<str>) -> str {
+    let chosen = template.clone()
+    if template.contains("?") {
+        let rest = vein.text.after(template, "?")
+        let given = !fill(vein.text.before(template, "?"), groups).is_empty()
+        chosen = if given { vein.text.before(rest, ":") } else { vein.text.after(rest, ":") }
+    }
+    let raw = fill(chosen, groups).trim()
+    // Pages choose this text, so it's cut to what a version can be.
+    let end = std.num.min(raw.skip_bytes(0, { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' || b == '+' }), 40)
+    vein.text.slice(raw, 0, end).trim_bytes({ b => b == '.' || b == '-' })
+}
+
+/// Replaces `\1`..`\9`. References to groups that don't exist or didn't match become empty.
+priv fn fill(template: str, groups: Vec<str>) -> str {
+    let out = template.clone()
+    for i in 1u64..10 {
+        if !out.contains("\\") { break }
+        out = out.replace("\\$i", if i <= groups.len() { groups[i - 1] } else { "" })
+    }
+    out
+}
+
+/// Text every match must contain, lowercase: one entry per top-level alternative, any of which is
+/// enough. Empty when a branch has nothing long enough, and then the pattern always has to run.
+pub fn needles(pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let data = std.bytes.of_str(pattern)
+    let run = ""
+    let best = ""
+    let i: u64 = 0
+    while i <= data.len() {
+        let end = i == data.len()
+        let c: u8 = if end { '|' } else { data[i] }
+        i += 1
+        if c == '|' {
+            if run.len() > best.len() { best = run.clone() }
+            if best.len() < 3 { return [] }
+            out.push(best.clone())
+            run = ""
+            best = ""
+            continue
+        }
+        if c == '*' || c == '?' || c == '{' || c == '+' {
+            // Everything but `+` and `{1,` may match zero times, so the last character goes.
+            let needed = c == '+' || (c == '{' && i < data.len() && data[i] != '0')
+            if !needed && !run.is_empty() { run = vein.text.slice(run, 0, run.len() - 1) }
+            if c == '{' { while i < data.len() && data[i - 1] != '}' { i += 1 } }
+            if i < data.len() && data[i] == '?' { i += 1 }
+        } else if c == '[' {
+            i = class_end(data, i)
+        } else if c == '(' {
+            i = group_end(data, i)
+        } else if c == '\\' && i < data.len() && !std.text.is_ascii_alnum(data[i]) {
+            run.push_scalar(data[i].to_u32())
+            i += 1
+            continue
+        } else if c == '\\' {
+            i += 1
+        } else if c != '.' && c != '^' && c != '$' && c < 128 {
+            run.push_scalar(std.text.ascii_lower(c).to_u32())
+            continue
+        }
+        if run.len() > best.len() { best = run.clone() }
+        run = ""
+    }
+    out
+}
+
+/// The position after the `]` closing a class whose `[` is just before `from`.
+priv fn class_end(data: [u8], from: u64) -> u64 {
+    let i = from
+    if i < data.len() && data[i] == '^' { i += 1 }
+    if i < data.len() && data[i] == ']' { i += 1 }
+    while i < data.len() && data[i] != ']' { i += if data[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, data.len())
+}
+
+priv fn group_end(data: [u8], from: u64) -> u64 {
+    let depth: u64 = 1
+    let i = from
+    while i < data.len() && depth > 0 {
+        let c = data[i]
+        i += 1
+        if c == '\\' {
+            i += 1
+        } else if c == '[' {
+            i = class_end(data, i)
+        } else if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            depth -= 1
+        }
+    }
+    std.num.min(i, data.len())
+}
+
+/// Which three-byte sequences a text has. Rules out almost every pattern without searching for it.
+pub struct Grams { priv bits: Vec<u64> }
+
+const GRAM_WORDS: u64 = 4096
+
+priv fn slot(a: u8, b: u8, c: u8) -> u64 {
+    let n = (a.to_u64() << 16) | (b.to_u64() << 8) | c.to_u64()
+    (n ^ (n >> 7)) & 0x3_FFFF
+}
+
+pub fn Grams.of(lower: str) -> Grams {
+    let bits: Vec<u64> = [0u64 for _ in 0..GRAM_WORDS]
+    let data = std.bytes.of_str(lower)
+    let i: u64 = 2
+    while i < data.len() {
+        let at = slot(data[i - 2], data[i - 1], data[i])
+        bits[at / 64] = bits[at / 64] | (1u64 << (at % 64))
+        i += 1
+    }
+    Grams { bits }
+}
+
+pub fn Grams.may_have(g: Grams, needle: str) -> bool {
+    let data = std.bytes.of_str(needle)
+    let i: u64 = 2
+    while i < data.len() {
+        let at = slot(data[i - 2], data[i - 1], data[i])
+        if (g.bits[at / 64] & (1u64 << (at % 64))) == 0 { return false }
+        i += 1
+    }
+    true
+}
+
+/// Whether a pattern with these needles could match the text.
+pub fn Grams.allows(g: Grams, lower: str, needles: Vec<str>) -> bool {
+    needles.is_empty() || needles.any({ n => g.may_have(n) && lower.contains(n) })
+}

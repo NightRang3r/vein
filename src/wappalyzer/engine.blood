@@ -1,0 +1,274 @@
+/// Wappalyzer's rules, applied to plain HTTP responses.
+namespace vein.wappalyzer
+
+@derive(Copy, Eq)
+pub enum Kind { Header, Cookie, Meta, Html, ScriptSrc, Script, Dom, Global }
+
+pub struct Rule {
+    pub app: u64
+    pub kind: Kind
+    /// Header, cookie, meta or global name, or the CSS selector.
+    pub key: str
+    /// For selectors: the attribute the pattern reads, `:text`, or nothing for presence.
+    pub part: str = ""
+    pub pattern: Pattern
+    pub needles: Vec<str> = []
+}
+
+pub struct App {
+    pub name: str
+    pub category: str
+    /// Names of implied technologies, with the confidence of the implication.
+    pub implies: Vec<(str, u64)>
+}
+
+pub struct Engine {
+    pub apps: Vec<App>
+    pub rules: Vec<Rule>
+    /// Rules looked up by header, cookie and meta name.
+    priv keyed: Map<str, Vec<u64>>
+    /// Rules that read whole texts.
+    priv texts: Vec<u64>
+    priv by_name: Map<str, u64>
+}
+
+/// A response, as the rules see it. Header and cookie names are lowercase.
+pub struct Input {
+    pub headers: Vec<(str, str)> = []
+    pub cookies: Vec<(str, str)> = []
+    pub html: str = ""
+    /// `html` in lowercase.
+    pub lower: str = ""
+    /// Source of an external script, read with the script rules only.
+    pub script: str = ""
+}
+
+pub struct Match {
+    pub app: u64
+    /// Identifies the rule, so evidence isn't counted twice.
+    pub rule: u64
+    pub confidence: u64
+    pub version: str
+    pub evidence: str
+}
+
+pub fn Engine.empty() -> Engine { Engine { apps: [], rules: [], keyed: Map.new(), texts: [], by_name: Map.new() } }
+
+pub fn Engine.find(e: Engine, name: str) -> Option<App> {
+    let .Some(at) = e.by_name.lookup(name) else { return .None }
+    .Some(e.apps[at].clone())
+}
+
+priv fn Engine.rule(mut e: Engine, kind: Kind, key: str, part: str, text: str) {
+    let pattern = Pattern.parse(text)
+    let whole = kind == .Html || kind == .ScriptSrc || kind == .Script
+    let index = e.rules.len()
+    let found = if whole { needles(pattern.regex) } else { [] }
+    e.rules.push(Rule { app: e.apps.len(), kind, key: key.clone(), part: part.clone(), pattern, needles: found })
+    match kind {
+        .Header => e.keyed.push_entry("h:$key", index),
+        .Cookie => e.keyed.push_entry("c:$key", index),
+        .Meta => e.keyed.push_entry("m:$key", index),
+        .Html | .ScriptSrc | .Script | .Dom | .Global => e.texts.push(index),
+    }
+}
+
+/// The strings of a value that is one string or a list of them.
+priv fn strings(value: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    match value.kind()? {
+        .Str => [value.as_str()?],
+        .Array => {
+            let out: Vec<str> = []
+            let list = value
+            while list.next_elem()? is .Some(x) {
+                if x.kind()? == .Str { out.push(x.as_str()?) }
+            }
+            out
+        }
+        _ => [],
+    }
+}
+
+priv fn Engine.dom(mut e: Engine, value: std.json.Cursor) fails { std.json.Bad } {
+    if value.kind()? != .Object {
+        for s in strings(value)? { e.rule(.Dom, s, "", "") }
+        return
+    }
+    let all = value
+    while all.next_field()? is .Some(f) {
+        let selector = f.key_str()?
+        if f.value.kind()? != .Object { continue }
+        let parts = f.value
+        while parts.next_field()? is .Some(p) {
+            let what = p.key_str()?
+            if what == "exists" { e.rule(.Dom, selector, "", "") }
+            if what == "text" { for s in strings(p.value)? { e.rule(.Dom, selector, ":text", s) } }
+            if what != "attributes" || p.value.kind()? != .Object { continue }
+            let attrs = p.value
+            while attrs.next_field()? is .Some(a) {
+                for s in strings(a.value)? { e.rule(.Dom, selector, a.key_str()?.lower(), s) }
+            }
+        }
+    }
+}
+
+/// Reads `fingerprints_data.json` as published by wappalyzergo.
+pub fn load(text: str) -> Engine fails { std.json.Bad } {
+    let e = Engine.empty()
+    let apps = std.json.Cursor.new(std.bytes.of_str(text)).field("apps")?
+    while apps.next_field()? is .Some(entry) {
+        let name = entry.key_str()?
+        let cats: Vec<u64> = []
+        let implies: Vec<(str, u64)> = []
+        let fields = entry.value
+        while fields.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            match key {
+                "cats" => { cats = f.value.decode<Vec<u64>>()? }
+                "implies" => {
+                    for s in strings(f.value)? {
+                        let p = Pattern.parse(s)
+                        implies.push((p.regex.clone(), p.confidence))
+                    }
+                }
+                "html" => { for s in strings(f.value)? { e.rule(.Html, "", "", s) } }
+                "scriptSrc" => { for s in strings(f.value)? { e.rule(.ScriptSrc, "", "", s) } }
+                "scripts" => { for s in strings(f.value)? { e.rule(.Script, "", "", s) } }
+                "dom" => e.dom(f.value)?,
+                "headers" | "cookies" | "meta" | "js" => {
+                    let kind: Kind = if key == "headers" { .Header } else if key == "cookies" { .Cookie } else if key == "meta" { .Meta } else { .Global }
+                    let map = f.value
+                    while map.next_field()? is .Some(x) {
+                        let raw = x.key_str()?
+                        // Short globals are what minified code calls its variables.
+                        if kind == .Global && raw.len() < 4 { continue }
+                        let own = if kind == .Global { raw } else { raw.lower() }
+                        for s in strings(x.value)? { e.rule(kind, own, "", s) }
+                    }
+                }
+                _ => {}
+            }
+        }
+        e.by_name.insert(name.clone(), e.apps.len())
+        e.apps.push(App { name, category: category_of(cats), implies })
+    }
+    e
+}
+
+struct Text { text: str, lower: str, grams: Grams }
+
+priv fn text_of(raw: str) -> Text {
+    let lower = std.text.ascii_lower_str(raw)
+    Text { text: raw.clone(), grams: Grams.of(lower), lower }
+}
+
+/// Runs a rule's pattern on one text.
+priv fn Engine.hit(e: Engine, rule: u64, text: str, weight: u64, mut out: Vec<Match>) {
+    let r = e.rules[rule].clone()
+    let hit = r.pattern.test(text)
+    if !hit.hit { return }
+    let kind = match r.kind {
+        .Header => "header",
+        .Cookie => "cookie",
+        .Meta => "meta",
+        .Html => "html",
+        .ScriptSrc => "script url",
+        .Script => "script",
+        .Dom => "element",
+        .Global => "global",
+    }
+    let what = if r.key.is_empty() { r.pattern.regex.clone() } else { r.key.clone() }
+    let shown = if what.len() > 60 { "${vein.text.before(what, ",")}" } else { what }
+    out.push(Match { app: r.app, rule, confidence: r.pattern.confidence * weight / 100, version: hit.version, evidence: "wappalyzer $kind $shown" })
+}
+
+priv fn Engine.named(e: Engine, space: str, pairs: Vec<(str, str)>, mut out: Vec<Match>) {
+    for p in pairs {
+        for at in e.keyed.lookup("$space:${p.0}") ?? [] { e.hit(at, p.1, 95, mut out) }
+    }
+}
+
+/// How far a match in script source is trusted. Bundles mention products they only support, and a
+/// short word there proves little.
+priv fn script_weight(needles: Vec<str>) -> u64 {
+    if !needles.is_empty() && !needles.any({ n => n.len() < 10 }) { 60 } else { 35 }
+}
+
+pub fn Engine.run(e: Engine, input: Input) -> Vec<Match> {
+    let out: Vec<Match> = []
+    if e.rules.is_empty() { return out }
+    e.named("h", input.headers, mut out)
+    e.named("c", input.cookies, mut out)
+    if !input.script.is_empty() {
+        let code = text_of(input.script)
+        for at in e.texts {
+            if e.rules[at].kind == .Script && code.grams.allows(code.lower, e.rules[at].needles) { e.hit(at, code.text, script_weight(e.rules[at].needles), mut out) }
+        }
+    }
+    if input.html.is_empty() { return out }
+
+    let tree = Tree.parse(input.html, input.lower)
+    let metas: Vec<(str, str)> = []
+    let sources: Vec<str> = []
+    let inline = ""
+    for i in 0..tree.elements.len() {
+        let el = tree.elements[i].clone()
+        if el.tag == "meta" {
+            for name in ["name", "property", "http-equiv"] {
+                if el.get(name) is .Some(n) { metas.push((n.lower(), el.get("content") ?? "")) }
+            }
+        }
+        if el.tag != "script" { continue }
+        if el.get("src") is .Some(src) {
+            sources.push(src)
+        } else {
+            inline.push(tree.text_of_script(i))
+            inline.push("\n")
+        }
+    }
+    e.named("m", metas, mut out)
+
+    let page = Text { text: input.html.clone(), lower: input.lower.clone(), grams: Grams.of(input.lower) }
+    let links = text_of(std.text.join(sources, "\n"))
+    let code = text_of(inline)
+    let assigned: Map<str, str> = Map.new()
+    globals(inline, mut assigned)
+    for at in e.texts {
+        match e.rules[at].kind {
+            .Html => { if page.grams.allows(page.lower, e.rules[at].needles) { e.hit(at, page.text, 95, mut out) } }
+            .Script => { if code.grams.allows(code.lower, e.rules[at].needles) { e.hit(at, code.text, script_weight(e.rules[at].needles), mut out) } }
+            .ScriptSrc => {
+                if sources.is_empty() || !links.grams.allows(links.lower, e.rules[at].needles) { continue }
+                let before = out.len()
+                for s in sources { if out.len() == before { e.hit(at, s, 95, mut out) } }
+            }
+            .Global => {
+                let .Some(value) = assigned.lookup(e.rules[at].key) else { continue }
+                if e.rules[at].pattern.regex.is_empty() || !value.is_empty() { e.hit(at, value, 75, mut out) }
+            }
+            .Dom => e.select(at, tree, page, mut out),
+            .Header | .Cookie | .Meta => {}
+        }
+    }
+    out
+}
+
+priv fn Tree.text_of_script(t: Tree, index: u64) -> str {
+    for x in t.texts {
+        if x.0 == index { return x.1.clone() }
+    }
+    ""
+}
+
+priv fn Engine.select(e: Engine, at: u64, tree: Tree, page: Text, mut out: Vec<Match>) {
+    let part = e.rules[at].part.clone()
+    let before = out.len()
+    for s in parse_selectors(e.rules[at].key) {
+        if !s.needle.is_empty() && !page.grams.allows(page.lower, [s.needle.clone()]) { continue }
+        for i in s.find(tree, if part.is_empty() { 1 } else { 50 }) {
+            if out.len() > before { return }
+            let value = if part == ":text" { tree.text(i) } else { tree.elements[i].get(part) ?? "" }
+            if part.is_empty() || part == ":text" || tree.elements[i].get(part).is_some() { e.hit(at, value, 95, mut out) }
+        }
+    }
+}

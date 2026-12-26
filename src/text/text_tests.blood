@@ -1,0 +1,19 @@
+namespace vein.text
+
+test "before after between" {
+    assert before("a=b=c", "=") == "a"
+    assert after("a=b=c", "=") == "b=c"
+    assert after("abc", "=") == ""
+    assert between("<title>Hi</title>", "<title>", "</title>", 0) == .Some("Hi")
+    assert between("<title>Hi", "<title>", "</title>", 0) == .None
+}
+
+test "items and entries" {
+    assert items("a, b\nc,,") == ["a", "b", "c"]
+    assert entries("# x\n\n a \nb") == ["a", "b"]
+}
+
+test "counts and sizes" {
+    assert count_words("  a bb\nc ") == 3
+    assert count_lines("a\nb") == 2
+}

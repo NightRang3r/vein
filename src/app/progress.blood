@@ -1,0 +1,87 @@
+/// The file a stopped scan leaves behind, and reading it back for `-resume`.
+namespace vein.app
+
+const HEAD: str = "vein resume 1"
+
+pub struct Progress {
+    pub path: str
+    /// Targets that are completely done.
+    pub finished: Vec<str> = []
+    pub stopped: Vec<vein.scan.Saved> = []
+}
+
+pub fn Progress.render(p: Progress) -> str {
+    let out = "$HEAD\n"
+    for f in p.finished { out.push("finished $f\n") }
+    for s in p.stopped {
+        out.push("target ${s.root}\n")
+        for m in s.marks { out.push("mark ${m.depth}\t${m.hops}\t${m.source}\t${m.path}\n") }
+        for a in s.ai { out.push("ai $a\n") }
+        let line = ""
+        for h in s.done {
+            for i in 0u64..16 { line.push_scalar(std.enc.hex_digit_lower((h >> (60 - i * 4)) & 15).to_u32()) }
+            if line.len() >= 1600 {
+                out.push("done $line\n")
+                line = ""
+            }
+        }
+        if !line.is_empty() { out.push("done $line\n") }
+    }
+    out
+}
+
+/// `.None` when the text isn't a progress file.
+pub fn parse_progress(path: str, text: str) -> Option<Progress> {
+    let out = Progress { path: path.clone() }
+    let first = true
+    for line in text.lines() {
+        if first {
+            if line != HEAD { return .None }
+            first = false
+            continue
+        }
+        let word = vein.text.before(line, " ")
+        let rest = vein.text.after(line, " ")
+        if word == "finished" { out.finished.push(rest) } else if word == "target" { out.stopped.push(vein.scan.Saved { root: rest }) } else if !out.stopped.is_empty() {
+            let at = out.stopped.len() - 1
+            if word == "ai" { out.stopped[at].ai.push(rest.clone()) }
+            if word == "mark" {
+                let parts = rest.split("\t")
+                if parts.len() != 4 { return .None }
+                out.stopped[at].marks.push(vein.scan.Mark { path: parts[3].clone(), source: parts[2].clone(), depth: std.num.parse_u64(parts[0]) ?? 0, hops: std.num.parse_u64(parts[1]) ?? 0 })
+            }
+            if word == "done" {
+                let from: u64 = 0
+                while from + 16 <= rest.len() {
+                    out.stopped[at].done.push(std.num.parse_u64_radix(vein.text.slice(rest, from, from + 16), 16) ?? 0)
+                    from += 16
+                }
+            }
+        }
+    }
+    if first { .None } else { .Some(out) }
+}
+
+pub fn load_progress(path: str) -> Progress needs { std.sys.Fs } fails { Halt } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { fail halt("could not read resume file $path") }
+    let .Some(p) = parse_progress(path, t) else { fail halt("$path is not a vein resume file") }
+    p
+}
+
+/// Private, since paths found on a target are nobody else's business.
+pub fn Progress.save(p: Progress) needs { std.sys.Fs, vein.console.Console } {
+    let done: Option<()> = try vein.settings.save_private(p.path, p.render())
+    if done.is_none() { vein.console.error("Could not write ${p.path}") }
+}
+
+/// `90s`, `30m`, `2h` or a number of seconds, in seconds.
+pub fn duration(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let last = text.byte(text.len() - 1)
+    let unit: u64 = if last == 'h' { 3600 } else if last == 'm' { 60 } else { 1 }
+    let digits = if std.text.is_ascii_digit(last) { text.clone() } else if last == 's' || unit > 1 { vein.text.slice(text, 0, text.len() - 1) } else { return .None }
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(count) = n else { return .None }
+    if count == 0 || count > 1_000_000 { .None } else { .Some(count * unit) }
+}

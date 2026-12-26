@@ -1,0 +1,140 @@
+# vein
+
+Context-aware content discovery. vein fingerprints a target first, then requests the paths that fit it: a WordPress site gets WordPress, PHP and Nginx lists, a Spring service gets actuators, and neither gets the other's. Written in [Blood](https://github.com/anomalyco/blood), with the look and flags of ProjectDiscovery tools.
+
+Only scan systems you are allowed to test.
+
+## Build
+
+Needs the `blood` toolchain and libcurl (part of macOS, `libcurl4-openssl-dev` on Debian).
+
+```sh
+blood build -o bin/vein
+```
+
+## Use
+
+```sh
+vein -u https://example.com                    # fingerprint, pick lists, scan
+vein -u example.com -fpo                       # fingerprint only
+vein -u example.com -wo > words.txt            # only write the wordlist it would use
+vein -l targets.txt -j -o found.jsonl -silent  # many targets, JSON lines
+cat targets.txt | vein -rl 50 -r -d 2          # recursive, 50 requests per second
+vein -u example.com -t laravel -e php          # tell it what you already know
+vein -u example.com -w my.txt,wordpress        # your lists, plus paths the site mentions (-na for lists only)
+vein -u example.com -ep /admin/delete,logout   # never request these, or anything below them
+vein -u example.com -mt 30m                    # stop after 30 minutes and save the progress
+vein -u example.com -w seclists/quickhits.txt  # any SecLists web list, downloaded when needed
+```
+
+When the front page redirects, vein scans where it leads, as long as that is the same host or its `www.` twin (`http` to `https` included). `-fr` allows any other host, which then gets your `-H` headers too, so check that you may test it. Certificates of targets are never verified.
+
+`vein -h` lists every flag, `-v` shows the evidence behind each technology.
+
+## Stopping, resuming and blocks
+
+Ctrl+C or `-mt` saves the progress and prints the file. Run the same command with `-resume <file>` to continue: finished paths are skipped, findings are read again so their links and technologies count, and `-o` is added to. The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done. During fingerprinting Ctrl+C quits right away.
+
+When a target starts answering everything with the same odd status, vein asks for the front page and a made-up name again. If those changed too, it is a block: vein pauses for 10, 30, 60, then 120 seconds, continues at half the pace when the target recovers, and asks again for what the block swallowed. Otherwise it stops and saves the progress. Block pages never count as findings. A block that answers with the target's usual not-found status can't be told apart.
+
+`-ep` takes paths, which cover everything below them, and regexes. It holds for every request to the target, fingerprinting included.
+
+## Downloads
+
+The first run installs two things into `~/.config/vein/library`, about 15 MB:
+
+- **Wordlists**: the 90 [SecLists](https://github.com/danielmiessler/SecLists) web lists that vein can match to a technology. The other lists are fetched when you name one.
+- **Signatures**: Wappalyzer's rules, as published by [wappalyzergo](https://github.com/projectdiscovery/wappalyzergo).
+
+Later runs look for a new release once a day and download only the files that changed. Each file is checked against the hash in its release. Without a network, vein warns and uses what is installed or built in.
+
+```sh
+vein -uw                             # update now
+vein -u example.com -duc             # no downloads or update check
+vein -u example.com -ew seclists     # built-in lists only
+vein -u example.com -sl ~/SecLists   # use your own checkout
+vein -wl                             # every list, and whether it is installed
+```
+
+Downloads follow `https_proxy`, not `-proxy`, which is for the target.
+
+## How it decides
+
+1. **Fingerprint** (`-fpl 1` to `3`)
+   - Passive: headers, cookies, HTML, scripts, certificate names. vein's own signatures for 121 technologies and Wappalyzer's for about 7,700 run side by side.
+   - Active: favicon hash, error pages, `OPTIONS`, robots.txt, sitemap, and product-specific probes that must differ from the site's not-found page.
+   - Behaviour: whether `x.php` is refused differently from `x.aspx`, whether paths ignore case, and which endpoints linked JavaScript mentions.
+
+   vein has no browser, so Wappalyzer's rules for JavaScript variables only see what inline scripts assign, and its rules on DOM properties and computed CSS are skipped.
+
+   Independent evidence is combined into a confidence. Technologies from 50% up count.
+2. **Select**, best matches first: paths the target mentions, variants of those (parent directories, source maps, other API versions), AI paths, product lists, language lists, exposures, names from the host, words from the front page, general lists, then the matching SecLists files, shortest first.
+3. **Scan and adapt**
+   - Anything that looks like a hit is compared with made-up names of the same kind in the same directory, so soft 404s, single-page apps and login walls stay out.
+   - Directory listings are read to the bottom. With `-r`, no names are guessed inside them.
+   - Hits are read again: links are followed, words they use are tried as paths, backup names are tried, and a newly recognized technology adds its lists in the directory where it was found.
+
+The last bracket of each result names the list or behaviour that led to it.
+
+## AI wordlists
+
+Optional. The model sees the fingerprint and known paths, and proposes more in the target's own style. A second round learns from the findings.
+
+```sh
+vein -auth anthropic                 # prompts for the key, or set ANTHROPIC_API_KEY
+vein -u example.com -ai
+vein -u example.com -ai -aip deepseek -aim deepseek-flash
+vein -u example.com -ai -aip custom -aiu http://localhost:11434/v1 -aim qwen3   # any OpenAI-compatible API
+vein -ail                            # providers, default models and key status
+```
+
+Providers: `anthropic`, `openai`, `deepseek`, `kimi`, `zai`, `custom`. Environment variables win over saved keys. With `-ai`, the host name, certificate names, detected technologies, page titles and paths go to the provider. Your headers, cookies and response bodies don't. Answers are only ever used as paths on the target.
+
+## Files
+
+`~/.config/vein/config.yaml` holds default flags by long name:
+
+```yaml
+rate-limit: 50
+header:
+  - "X-Bug-Bounty: my-handle"
+```
+
+`~/.config/vein/provider-config.yaml` holds keys, readable only by you:
+
+```yaml
+openai:
+  - sk-...
+```
+
+Own signatures load with `-sig file`. A known id adds rules to it:
+
+```text
+acme | Acme CRM | app | php
+  90 title Acme CRM
+  95 header x-acme-version {v}
+  92 probe /acme/status "acme":
+```
+
+The number is the confidence. Kinds are `header`, `cookie`, `body`, `title`, `generator`, `script`, `link` (extension of a link on the target), `cert`, `error`, `favicon` and `probe`.
+
+## Code
+
+Each folder under `src/` is one feature with its types, logic, data and tests.
+
+| Slice | Does |
+| --- | --- |
+| `cli`, `settings` | flags, help, configuration files |
+| `target`, `http` | URLs and scope, transport over libcurl |
+| `fingerprint` | signatures, probes, profile |
+| `wappalyzer` | Wappalyzer's rules: patterns, selectors, inline globals |
+| `library` | downloading and updating SecLists and Wappalyzer |
+| `wordlist` | built-in lists and choosing among all of them |
+| `ai` | providers, prompt, reading replies |
+| `scan` | calibration, filters, the adaptive engine |
+| `report`, `console` | results and logs |
+| `app` | wires the slices together |
+
+```sh
+blood check && blood test
+```

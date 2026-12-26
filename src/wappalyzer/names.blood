@@ -1,0 +1,56 @@
+/// Lining Wappalyzer's names and categories up with the ids wordlists are chosen by.
+namespace vein.wappalyzer
+
+/// Names whose id isn't simply the name in lowercase with dashes.
+pub const ALIASES: [(str, str); 33] = [
+    ("Apache HTTP Server", "apache"), ("Apache Tomcat", "tomcat"), ("JBoss Application Server", "jboss"), ("JBoss Web", "jboss"),
+    ("Oracle WebLogic Server", "weblogic"), ("Weblogic Server", "weblogic"), ("Amazon CloudFront", "cloudfront"),
+    ("Amazon Web Services", "aws"), ("Google Cloud", "gcp"), ("Kubernetes Dashboard", "kubernetes"), ("F5 BigIP", "f5"),
+    ("Windows Server", "windows"), ("Microsoft ASP.NET", "aspnet"), ("Node.js", "node"), ("Go", "golang"),
+    ("Adobe ColdFusion", "coldfusion"), ("TYPO3 CMS", "typo3"), ("Microsoft SharePoint", "sharepoint"),
+    ("Adobe Experience Manager", "aem"), ("Ruby on Rails", "rails"), ("Next.js", "nextjs"), ("Next.js App Router", "nextjs"),
+    ("Nuxt.js", "nuxt"), ("Vue.js", "vue"), ("Swagger UI", "swagger"), ("Atlassian Jira", "jira"),
+    ("Atlassian Confluence", "confluence"), ("Fortinet FortiGate", "fortinet"), ("Craft Commerce", "craft-cms"),
+    ("Red Hat", "centos"), ("Umbraco CMS", "umbraco"), ("Elastic APM", "elastic-apm"), ("Sitecore Experience Platform", "sitecore"),
+]
+
+pub fn id_of(name: str) -> str {
+    for a in ALIASES {
+        if a.0 == name { return a.1.clone() }
+    }
+    let out = ""
+    for b in std.bytes.of_str(name.lower()) {
+        if std.text.is_ascii_alnum(b) {
+            out.push_scalar(b.to_u32())
+        } else if !out.is_empty() && !out.ends_with("-") {
+            out.push("-")
+        }
+    }
+    if out.ends_with("-") { vein.text.slice(out, 0, out.len() - 1) } else { out }
+}
+
+/// Categories by how much they say about a site's paths, most telling first.
+const CATEGORIES: [(str, str); 12] = [
+    ("language", "27"),
+    ("framework", "18"),
+    ("cms", "1,2,6,8,11,21,50,57"),
+    ("panel", "3,9"),
+    ("app", "4,13,30,37,38,44,45,46,47,48,49,60"),
+    ("frontend", "12,26"),
+    ("server", "22,23,33,64,65"),
+    ("os", "28"),
+    ("cdn", "31"),
+    ("cloud", "62,63,88"),
+    ("database", "34"),
+    ("library", "17,24,25,59,66,80,81,87,100"),
+]
+
+/// Anything else is a third-party service the page embeds.
+pub fn category_of(cats: Vec<u64>) -> str {
+    for c in CATEGORIES {
+        for id in c.1.split(",") {
+            if cats.contains(std.num.parse_u64(id) ?? 0) { return c.0.clone() }
+        }
+    }
+    "service"
+}

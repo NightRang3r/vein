@@ -1,0 +1,63 @@
+/// What is installed, and what the installed SecLists release offers.
+namespace vein.library
+
+pub struct File {
+    /// Git's own hash of the content, so a download can be checked against the release.
+    pub sha: str
+    pub size: u64
+    /// Relative to `Discovery/Web-Content`.
+    pub path: str
+}
+
+pub struct Manifest {
+    /// Unix seconds of the last look for updates.
+    pub checked: u64 = 0
+    pub seclists: str = ""
+    pub wappalyzer: str = ""
+    pub files: Vec<File> = []
+}
+
+/// Whether a path from the network may be used below the library directory.
+pub fn safe_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 200 || path.starts_with("/") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    for b in std.bytes.of_str(path) {
+        if !(std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+pub fn Manifest.parse(text: str) -> Manifest {
+    let m = Manifest {}
+    for line in text.lines() {
+        let word = vein.text.before(line, " ")
+        let rest = vein.text.after(line, " ")
+        match word {
+            "checked" => { m.checked = std.num.parse_u64(rest) ?? 0 }
+            "seclists" => { m.seclists = rest }
+            "wappalyzer" => { m.wappalyzer = rest }
+            "file" => {
+                let after = vein.text.after(rest, " ")
+                let path = vein.text.after(after, " ")
+                if safe_path(path) { m.files.push(File { sha: vein.text.before(rest, " "), size: std.num.parse_u64(vein.text.before(after, " ")) ?? 0, path }) }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+pub fn Manifest.render(m: Manifest) -> str {
+    let out = "checked ${m.checked}\nseclists ${m.seclists}\nwappalyzer ${m.wappalyzer}\n"
+    for f in m.files { out.push("file ${f.sha} ${f.size} ${f.path}\n") }
+    out
+}
+
+pub fn Manifest.find(m: Manifest, path: str) -> Option<File> {
+    for f in m.files {
+        if f.path == path { return .Some(f.clone()) }
+    }
+    .None
+}

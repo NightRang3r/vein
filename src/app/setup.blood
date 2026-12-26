@@ -1,0 +1,206 @@
+/// Turning options into what the slices take, and the commands that don't scan.
+namespace vein.app
+
+const AGENTS: [str; 5] = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
+]
+
+/// A reason to stop before scanning, worded for the user.
+pub struct Halt { pub why: str }
+
+pub fn halt(why: str) -> Halt { Halt { why: why.clone() } }
+
+pub fn rules(o: vein.cli.Options) -> vein.scan.Rules fails { vein.scan.BadRange } {
+    vein.scan.Rules {
+        codes: vein.scan.ranges(if o.match_code.is_empty() { vein.scan.DEFAULT_CODES } else { o.match_code })?,
+        lengths: vein.scan.ranges(o.match_length)?,
+        words: vein.scan.ranges(o.match_words)?,
+        text: o.match_string.clone(),
+        not_codes: vein.scan.ranges(o.filter_code)?,
+        not_lengths: vein.scan.ranges(o.filter_length)?,
+        not_words: vein.scan.ranges(o.filter_words)?,
+        not_text: o.filter_string.clone(),
+    }
+}
+
+/// Where downloads live.
+pub fn library_dir(o: vein.cli.Options) -> str needs { std.sys.Env } {
+    if o.library.is_empty() { "${vein.settings.dir()}/library" } else { o.library.clone() }
+}
+
+/// Installs and updates downloads, and fetches SecLists files named with `-w seclists/<path>`.
+pub fn prepare_library(o: vein.cli.Options, dir: str) needs {
+    vein.http.Curl, vein.http.Mem, vein.console.Console, std.sys.Fs, std.sys.Clock
+} fails { Halt } {
+    let config = vein.http.Config { concurrency: 8, rate_limit: 0, retries: 2, max_body: 33_554_432 }
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    provide { vein.http.Http.Live(move config) } {
+        if o.check_updates || o.update { vein.library.ensure(dir, vein.wordlist.seclists_files(), now, o.update) }
+        if !o.seclists.is_empty() { return }
+        let named = o.wordlists.clone()
+        named.append_cloned(o.append)
+        for name in named {
+            let file = vein.text.after(name, "/")
+            if !name.starts_with("seclists/") || (std.sys.Fs.exists(vein.library.list_path(dir, file)) ?? false) { continue }
+            match try vein.library.fetch_list(dir, file) {
+                .Ok(_) => vein.console.info("Downloaded $name"),
+                .Err(e) => { fail halt("wordlist $name: ${e.why}") }
+            }
+        }
+    }
+}
+
+/// Wappalyzer's rules, or none when they aren't installed.
+pub fn wappalyzer(dir: str) -> vein.wappalyzer.Engine needs { std.sys.Fs, vein.console.Console } {
+    let text: Option<str> = try std.sys.Fs.read_text(vein.library.wappalyzer_path(dir))
+    let .Some(t) = text else { return vein.wappalyzer.Engine.empty() }
+    let engine: Option<vein.wappalyzer.Engine> = try vein.wappalyzer.load(t)
+    if engine.is_none() { vein.console.warn("Could not read the Wappalyzer signatures, run vein -update-wordlists") }
+    engine ?? vein.wappalyzer.Engine.empty()
+}
+
+pub fn lists(o: vein.cli.Options, dir: str) -> vein.wordlist.Options {
+    vein.wordlist.Options {
+        only: o.wordlists.clone(), append: o.append.clone(), exclude: o.exclude.clone(),
+        extensions: o.extensions.clone(), seclists: if o.seclists.is_empty() { vein.library.seclists_dir(dir) } else { o.seclists.clone() }, mutations: o.mutations, links: o.adaptive,
+    }
+}
+
+pub fn excluded(o: vein.cli.Options) -> vein.target.Excluded fails { Halt } {
+    match try vein.target.Excluded.parse(o.exclude_paths) {
+        .Ok(x) => x,
+        .Err(bad) => { fail halt("-exclude-path ${bad.text} is neither a path nor a regex vein can run") }
+    }
+}
+
+pub fn http_config(o: vein.cli.Options, excluded: vein.target.Excluded) -> vein.http.Config needs { std.sys.Random } {
+    let roll = std.sys.Random.bytes(1) ?? [0]
+    vein.http.Config {
+        concurrency: o.concurrency, rate_limit: o.rate_limit, timeout_ms: o.timeout * 1000, retries: o.retries, max_body: o.max_body,
+        user_agent: if o.user_agent.is_empty() { AGENTS[roll[0].to_u64() % AGENTS.len()].clone() } else { o.user_agent.clone() },
+        headers: o.headers.clone(), proxy: o.proxy.clone(), excluded: excluded.clone(),
+    }
+}
+
+pub fn format(o: vein.cli.Options) -> vein.report.Format { if o.jsonl { .Jsonl } else if o.csv { .Csv } else { .Text } }
+
+/// Whether the user's headers carry a session worth keeping.
+pub fn carries_session(headers: Vec<str>) -> bool {
+    headers.any({ h => h.lower().starts_with("cookie:") || h.lower().starts_with("authorization:") })
+}
+
+/// Targets from `-u`, `-l` and, when neither is given, a pipe.
+pub fn targets(o: vein.cli.Options) -> Vec<vein.target.Target> needs { std.sys.Fs, std.sys.Stdio, vein.console.Console } fails { Halt } {
+    let raw: Vec<str> = o.targets.clone()
+    if !o.list.is_empty() {
+        let text: Option<str> = try std.sys.Fs.read_text(o.list)
+        let .Some(t) = text else { fail halt("could not read target list ${o.list}") }
+        for l in vein.text.entries(t) { raw.push(l.clone()) }
+    }
+    if raw.is_empty() && !std.sys.Stdio.is_tty(0) {
+        let piped: Option<std.bytes.Bytes> = try std.sys.Stdio.read_all_bytes(16_777_216)
+        if piped is .Some(p) {
+            for l in vein.text.entries(std.text.from_utf8_lossy(p.view_of())) { raw.push(l.clone()) }
+        }
+    }
+    let out: Vec<vein.target.Target> = []
+    for r in raw {
+        let parsed: Option<vein.target.Target> = try vein.target.parse(r)
+        let .Some(t) = parsed else {
+            vein.console.warn("Skipping invalid target ${vein.console.printable(r, 200)}")
+            continue
+        }
+        if !out.any({ old => old.host == t.host && old.scheme == t.scheme && old.base == t.base }) { out.push(t) }
+    }
+    if out.is_empty() { fail halt("no input provided, use -u or -l to give targets") }
+    out
+}
+
+pub fn provider_file() -> str needs { std.sys.Env } { "${vein.settings.dir()}/provider-config.yaml" }
+
+/// Keys saved with `-auth` or by hand.
+pub fn saved_keys() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } fails { Halt } {
+    let pairs: Option<Vec<(str, str)>> = try vein.settings.load(provider_file())
+    let .Some(p) = pairs else { fail halt("could not read ${provider_file()}") }
+    p
+}
+
+/// `-auth <provider>`: asks for a key without echoing it and saves it for later runs.
+pub fn save_key(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, vein.console.Console } fails { Halt } {
+    if !vein.ai.known(id) { fail halt("unknown ai provider \"$id\", use one of ${vein.ai.provider_ids()}") }
+    let read: Option<std.bytes.Bytes> = if std.sys.Stdio.is_tty(0) {
+        try std.sys.Tty.prompt_no_echo("[*] Enter the $id API key (exit to abort): ", 4096)
+    } else {
+        try std.sys.Stdio.read_all_bytes(4096)
+    }
+    let .Some(raw) = read else { fail halt("could not read the key") }
+    let key = std.text.from_utf8_lossy(raw.view_of()).trim()
+    if key.is_empty() || key == "exit" { fail halt("no key given") }
+    for b in std.bytes.of_str(key) {
+        if b <= ' ' || b > '~' { fail halt("the key has characters api keys don't have") }
+    }
+    let pairs = saved_keys()?
+    let kept: Vec<(str, str)> = []
+    for p in pairs { if p.0 != id { kept.push(p.clone()) } }
+    kept.push((id.clone(), key))
+    let done: Option<()> = try vein.settings.save_private(provider_file(), vein.settings.render_lists(kept))
+    if done.is_none() { fail halt("could not write ${provider_file()}") }
+    vein.console.info("Saved the $id key to ${provider_file()}")
+}
+
+pub fn show_providers() needs { std.sys.Env, std.sys.Fs, vein.console.Console } fails { Halt } {
+    let saved = saved_keys()?
+    for p in vein.ai.providers() {
+        let ready = !vein.ai.key_for(p, saved).is_empty()
+        let state = if ready { vein.console.Console.paint(vein.console.GREEN, "configured") } else { vein.console.Console.paint(vein.console.YELLOW, "no key") }
+        vein.console.Console.result("${p.id} [${vein.console.Console.paint(vein.console.CYAN, p.model)}] [$state] [${std.text.join(p.env, ", ")}]")
+    }
+}
+
+pub fn show_lists(dir: str) needs { vein.console.Console, std.sys.Fs } {
+    for e in vein.wordlist.catalog() {
+        let count = vein.wordlist.split_builtin(e.text).len()
+        vein.console.Console.result("${e.name} [${vein.console.Console.paint(vein.console.MAGENTA, "$count")}] [${vein.console.Console.paint(vein.console.CYAN, e.about)}]")
+    }
+    for f in vein.library.read(dir).files {
+        let here = std.sys.Fs.exists(vein.library.list_path(dir, f.path)) ?? false
+        let state = if here { vein.console.Console.paint(vein.console.GREEN, "installed") } else { vein.console.Console.paint(vein.console.YELLOW, "on demand") }
+        vein.console.Console.result("seclists/${f.path} [${vein.console.Console.paint(vein.console.MAGENTA, "${f.size / 1024 + 1}KB")}] [$state]")
+    }
+}
+
+/// Built-in signatures plus the user's files, which may add rules to a known id.
+pub fn signatures(files: Vec<str>) -> Vec<vein.fingerprint.Signature> needs { std.sys.Fs } fails { Halt } {
+    let out = vein.fingerprint.parse_signatures(vein.fingerprint.BUILTIN) ?? []
+    for f in files {
+        let text: Option<str> = try std.sys.Fs.read_text(f)
+        let .Some(t) = text else { fail halt("could not read signature file $f") }
+        let parsed = match try vein.fingerprint.parse_signatures(t) {
+            .Ok(all) => all,
+            .Err(bad) => { fail halt("$f:${bad.line}: not a signature: ${vein.console.printable(bad.text, 80)}") }
+        }
+        for s in parsed {
+            if out.find_index({ old => old.id == s.id }) is .Some(at) {
+                for r in s.rules { out[at].rules.push(r.clone()) }
+            } else {
+                out.push(s.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn show_techs(all: Vec<vein.fingerprint.Signature>, more: vein.wappalyzer.Engine) needs { vein.console.Console } {
+    for s in all {
+        vein.console.Console.result("${s.id} [${vein.console.Console.paint(vein.console.MAGENTA, s.category)}] [${vein.console.Console.paint(vein.console.CYAN, s.name)}]")
+    }
+    for a in more.apps {
+        let id = vein.wappalyzer.id_of(a.name)
+        if all.any({ s => s.id == id }) { continue }
+        vein.console.Console.result("$id [${vein.console.Console.paint(vein.console.MAGENTA, a.category)}] [${vein.console.Console.paint(vein.console.CYAN, a.name)}]")
+    }
+}

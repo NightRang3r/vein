@@ -1,0 +1,144 @@
+/// The command line program: parse, set up, run every target.
+namespace vein.app
+
+/// Flags from the command line over those in the configuration file.
+priv fn read_options(args: Vec<str>) -> vein.cli.Options needs { std.sys.Env, std.sys.Fs } fails { Halt } {
+    let values = match try vein.cli.parse(args) {
+        .Ok(v) => v,
+        .Err(e) => { fail halt(e.message()) }
+    }
+    let chosen = values.text("config")
+    let path = if chosen.is_empty() { "${vein.settings.dir()}/config.yaml" } else { chosen.clone() }
+    let pairs: Option<Vec<(str, str)>> = try vein.settings.load(path)
+    let missing = !chosen.is_empty() && !(std.sys.Fs.exists(chosen) ?? false)
+    if pairs.is_none() || missing { fail halt("could not read configuration file $path") }
+    if (try values.merge_config(pairs ?? [])) is .Err(e) { fail halt("$path: ${e.message()}") }
+    vein.cli.Options.from(values)
+}
+
+priv fn seconds(ms: u64) -> str { if ms < 1000 { "${ms}ms" } else { "${ms / 1000}.${ms % 1000 / 100}s" } }
+
+priv fn work(o: vein.cli.Options) needs {
+    vein.console.Console, vein.http.Curl, vein.http.Mem, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.sys.Clock, std.sys.Signals
+} fails { Halt } {
+    if !o.auth.is_empty() { return save_key(o.auth)? }
+    if o.ai_list { return show_providers()? }
+    let library = library_dir(o)
+    if o.wordlist_list { return show_lists(library) }
+    if o.update || !o.tech_list { prepare_library(o, library)? }
+    if o.update && o.targets.is_empty() && o.list.is_empty() { return }
+    let signatures = signatures(o.signatures)?
+    let wappalyzer = wappalyzer(library)
+    if o.tech_list { return show_techs(signatures, wappalyzer) }
+
+    for id in o.tech {
+        let bare = vein.text.before(id, ":").lower()
+        if !signatures.any({ s => s.id == bare }) && !wappalyzer.apps.any({ a => vein.wappalyzer.id_of(a.name) == bare }) { fail halt("unknown technology \"$bare\", see -tech-list") }
+    }
+    let rules = match try rules(o) {
+        .Ok(r) => r,
+        .Err(bad) => { fail halt("invalid range \"${bad.text}\", expected something like 200,300-399") }
+    }
+    let ai: Option<vein.ai.Client> = .None
+    if o.ai {
+        let saved = saved_keys()?
+        ai = match try vein.ai.connect(o.ai_provider, o.ai_model, o.ai_url, saved) {
+            .Ok(c) => .Some(c),
+            .Err(e) => { fail halt(e.message()) }
+        }
+    }
+    let targets = targets(o)?
+    let excluded = excluded(o)?
+    let limit = duration(o.max_time)
+    if limit.is_none() && !o.max_time.is_empty() { fail halt("invalid -max-time \"${o.max_time}\", expected something like 30m or 2h") }
+    let resumed = !o.resume.is_empty()
+    let earlier = if resumed { load_progress(o.resume)? } else { Progress { path: "" } }
+    let opened: Option<()> = try vein.report.begin(o.output, format(o), resumed)
+    if opened.is_none() { fail halt("could not write to ${o.output}") }
+    if format(o) == .Csv && !o.fp_only && !o.words_only { vein.console.Console.result(vein.report.CSV_HEAD) }
+
+    let started = std.sys.Clock.now()
+    let plan = Plan {
+        options: o.clone(), rules, signatures, ai, wappalyzer, lists: lists(o, library), excluded,
+        deadline: if limit is .Some(s) { started + s * 1_000_000_000 } else { 0 }, resumed: earlier.stopped.clone(),
+    }
+    let config = http_config(o, plan.excluded)
+    let report = vein.report.Config { format: format(o), stats: o.stats, interval_s: o.stats_interval }
+    let output = o.output.clone()
+    let scans = !o.fp_only && !o.words_only
+    let progress = Progress { path: if resumed { o.resume.clone() } else { "${vein.settings.dir()}/resume/${vein.wordlist.encode(targets[0].host).replace(":", "_")}-${std.sys.Clock.wall().ns / 1_000_000_000}.txt" }, finished: earlier.finished.clone() }
+    let total: u64 = 0
+    let over = false
+    provide { vein.http.Http.Live(move config), vein.report.Sink.Live(report, move output) } {
+        let done: Set<str> = Set.new()
+        for given in targets {
+            let t = settle(given, o.follow, !o.headers.is_empty())
+            if !done.insert(t.root()) || (scans && earlier.finished.contains(t.root())) {
+                vein.console.info("Skipping ${given.host}, ${t.root()} was already scanned")
+                continue
+            }
+            let result = scan_target(plan, t)?
+            total += result.found
+            if !scans || !result.reached { continue }
+            if result.saved is .Some(s) { progress.stopped.push(s) } else { progress.finished.push(t.root()) }
+            // With more targets to come, what's done should survive whatever happens to this run.
+            if targets.len() > 1 { progress.save() }
+            if result.over {
+                over = true
+                break
+            }
+        }
+    }
+    if !scans { return }
+    // Unfinished targets of the earlier run that this one didn't reach are still unfinished.
+    for s in earlier.stopped {
+        if !progress.finished.contains(s.root) && !progress.stopped.any({ x => x.root == s.root }) { progress.stopped.push(s.clone()) }
+    }
+    let unfinished = over || !progress.stopped.is_empty()
+    if unfinished {
+        progress.save()
+        vein.console.info("Saved the progress. To continue, run the same command with -resume ${progress.path}")
+    } else if resumed || targets.len() > 1 {
+        let _: Option<()> = try std.sys.Fs.remove(progress.path)
+    }
+    vein.console.info("Scan ${if unfinished { "stopped after" } else { "completed in" }} ${seconds((std.sys.Clock.now() - started) / 1_000_000)}. $total matches found.")
+}
+
+/// Runs the program and answers its exit status.
+pub fn run(args: Vec<str>) -> u8 needs {
+    vein.http.Curl, vein.http.Mem, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.sys.Clock, std.sys.Signals
+} {
+    let wrong = ""
+    let o = match try read_options(args) {
+        .Ok(good) => good,
+        .Err(e) => {
+            wrong = e.why
+            vein.cli.Options.from(vein.cli.Values { given: Map.new() })
+        }
+    }
+    let color = o.color && (std.sys.Env.var_non_empty("NO_COLOR") ?? "").is_empty()
+    let config = vein.console.Config {
+        silent: o.silent, verbose: o.verbose, debug: o.debug,
+        color: color && std.sys.Stdio.is_tty(1), log_color: color && std.sys.Stdio.is_tty(2),
+    }
+    provide { vein.console.Console.Live(config) } {
+        if !wrong.is_empty() {
+            vein.console.Console.note(wrong)
+            return 2
+        }
+        if o.help {
+            vein.console.Console.result(vein.cli.usage())
+            return 0
+        }
+        vein.console.Console.note(vein.cli.banner())
+        if o.version {
+            vein.console.info("Current Version: ${vein.cli.VERSION}")
+            return 0
+        }
+        if (try work(o)) is .Err(e) {
+            vein.console.fatal(e.why)
+            return 1
+        }
+    }
+    0
+}

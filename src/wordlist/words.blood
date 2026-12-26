@@ -1,0 +1,123 @@
+/// Turning list text and target facts into request paths.
+namespace vein.wordlist
+
+const HEX: str = "0123456789ABCDEF"
+
+/// Percent-encodes what can't stand in a request line. Existing escapes stay as they are.
+pub fn encode(word: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(word) {
+        let plain = b > ' ' && b < 127 && b != '"' && b != '<' && b != '>' && b != '\\' && b != '`' && b != '{' && b != '}' && b != '|' && b != '^'
+        if plain {
+            out.push_scalar(b.to_u32())
+        } else {
+            out.push("%")
+            out.push_scalar(HEX.byte((b >> 4).to_u64()).to_u32())
+            out.push_scalar(HEX.byte((b & 15).to_u64()).to_u32())
+        }
+    }
+    out
+}
+
+/// The entries of a built-in list, separated by white space.
+pub fn split_builtin(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        for w in line.split(" ") {
+            if !w.is_empty() { out.push(w.clone()) }
+        }
+    }
+    out
+}
+
+/// The entries of a wordlist file, one per line. `#` starts a comment line.
+pub fn split_file(text: str) -> Vec<str> {
+    // Lists made from Windows sources separate directories with backslashes.
+    [encode(vein.text.before(l, "#").replace("\\", "/")) for l in vein.text.entries(text)]
+}
+
+/// Replaces `%EXT%`. With `append`, extensionless words also get every extension.
+pub fn expand(words: Vec<str>, extensions: Vec<str>, append: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        if w.contains("%EXT%") {
+            for e in extensions { out.push(w.replace("%EXT%", e)) }
+            continue
+        }
+        out.push(w.clone())
+        if !append || w.contains(".") || w.contains("?") || w.ends_with("/") { continue }
+        for e in extensions { out.push("$w.$e") }
+    }
+    out
+}
+
+const ARCHIVES: [str; 9] = ["zip", "tar.gz", "tgz", "rar", "7z", "sql", "sql.gz", "bak", "tar"]
+
+priv fn generic_label(label: str) -> bool {
+    for g in ["www", "com", "net", "org", "co", "io", "dev", "app", "gov", "edu", "ac", "uk", "de", "fr", "local", "localhost", "test", "example", "cdn"] {
+        if label == g { return true }
+    }
+    label.len() < 2 || label.contains("[") || (try std.num.parse_u64(label)).ok().is_some()
+}
+
+/// Names somebody would give files on this host: its labels and full name, and its siblings on
+/// the certificate.
+pub fn host_words(host: str, cert_names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<str> = [host.clone()]
+    for c in cert_names {
+        if all.len() < 12 { vein.text.push_unique(mut all, c.replace("*.", "")) }
+    }
+    for h in all {
+        for label in h.split(".") {
+            if !generic_label(label) { vein.text.push_unique(mut out, label) }
+        }
+    }
+    if host.contains(".") && !out.is_empty() { vein.text.push_unique(mut out, host) }
+    out
+}
+
+pub fn host_paths(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        for a in ARCHIVES { out.push("$w.$a") }
+        out.push("$w/")
+    }
+    for w in words { out.push("$w.log") }
+    out
+}
+
+/// Absolute paths that follow from ones the target mentions: parent directories, source maps,
+/// other API versions, and version files of WordPress plugins and themes.
+pub fn derive(observed: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for p in observed { let _ = seen.insert(p.clone()) }
+    let add: Vec<str> = []
+    for p in observed {
+        if p.ends_with(".js") { add.push("$p.map") }
+        for v in ["v1", "v2", "v3"] {
+            if !p.contains("/$v/") { continue }
+            for other in ["v1", "v2", "v3", "internal"] { add.push(p.replace("/$v/", "/$other/")) }
+        }
+        for kind in ["/wp-content/plugins/", "/wp-content/themes/"] {
+            let at = p.find(kind) ?? p.len()
+            if at == p.len() { continue }
+            let name = vein.text.before(vein.text.tail(p, at + kind.len()), "/")
+            if name.is_empty() || name.contains(".") { continue }
+            let dir = "${vein.text.slice(p, 0, at + kind.len())}$name/"
+            for f in ["", "readme.txt", "changelog.txt", "README.md", "error_log"] { add.push("$dir$f") }
+        }
+        let dir = p.clone()
+        for _ in 0u64..6 {
+            let cut = vein.text.slice(dir, 0, dir.len() - 1).rfind("/") ?? 0
+            if cut == 0 { break }
+            dir = vein.text.slice(dir, 0, cut + 1)
+            add.push(dir.clone())
+        }
+    }
+    for a in add {
+        if a.len() > 1 && seen.insert(a.clone()) { out.push(a.clone()) }
+    }
+    out
+}

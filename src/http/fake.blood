@@ -1,0 +1,80 @@
+/// An in-memory target for tests: a route table instead of a network.
+namespace vein.http
+
+/// `path` matches the whole path; a leading `*` matches any path with that ending.
+pub struct Route {
+    pub path: str
+    pub reply: Response
+}
+
+/// `{path}` in a reply body becomes the requested path, so soft-404 pages that echo it can be faked.
+pub struct Site {
+    pub routes: Vec<Route> = []
+    pub fallback: Response = Response { status: 404, body: "not found" }
+    /// Requests number `block_from` up to `block_to` get `block` instead, like from a firewall.
+    pub block_from: u64 = 0
+    pub block_to: u64 = 0
+    pub block: Response = Response { status: 403, body: "blocked" }
+}
+
+pub fn Site.page(move s: Site, path: str, status: u64, body: str) -> Site {
+    s.routes.push(Route { path: path.clone(), reply: Response { status, body: body.clone() } })
+    s
+}
+
+pub fn Site.with(move s: Site, path: str, move reply: Response) -> Site {
+    s.routes.push(Route { path: path.clone(), reply })
+    s
+}
+
+pub fn path_of(url: str) -> str {
+    let scheme = url.find("://") ?? 0
+    let from = if scheme == 0 { 0 } else { scheme + 3 }
+    let slash = url.find_from("/", from) ?? url.len()
+    if slash == url.len() { "/" } else { url[slash..].clone() }
+}
+
+priv fn Site.answer(s: Site, req: Request) -> Response {
+    let path = path_of(req.url)
+    let hit: Response = s.fallback.clone()
+    for r in s.routes {
+        let matched = if r.path.contains("://") { r.path == req.url } else if r.path.starts_with("*") { path.ends_with(r.path[1..]) } else { r.path == path }
+        if matched {
+            hit = r.reply.clone()
+            break
+        }
+    }
+    let body = hit.body.replace("{path}", path)
+    Response { tag: req.tag, url: req.url.clone(), method: req.method.clone(), length: body.len(), raw: if req.want_raw { std.bytes.of_str(body) } else { [] }, body, ..hit }
+}
+
+priv fn next(site: Site, queue: Mutex<Vec<Request>>, sent: Atomic<u64>) -> Option<Response> {
+    let first: Option<Request> = queue.with { mut q => (try q.remove(0)).ok() }
+    let .Some(req) = first else { return .None }
+    let count = sent.fetch_add(1, .Relaxed) + 1
+    if site.block_from > 0 && count >= site.block_from && count <= site.block_to { return .Some(Response { tag: req.tag, url: req.url.clone(), ..site.block.clone() }) }
+    .Some(site.answer(req))
+}
+
+pub layer Http.Fake(move site: Site): Http {
+    let queue: Mutex<Vec<Request>> = Mutex.new([])
+    let sent: Atomic<u64> = Atomic.new(0)
+
+    fn submit(move req: Request) {
+        queue.with { mut q => q.push(move req) }
+    }
+
+    fn poll() -> Option<Response> { next(site, queue, sent) }
+
+    fn wait(_ms: u64) -> Option<Response> { next(site, queue, sent) }
+
+    fn hold(_ms: u64, _slower: bool) -> u64 { 1 }
+
+    fn pending() -> u64 { queue.with { mut q => q.len() } }
+
+    fn clear() {
+        queue.with { mut q => q.clear() }
+    }
+
+    fn stats() -> Stats { Stats { requests: sent.load(.Relaxed) } }
+}

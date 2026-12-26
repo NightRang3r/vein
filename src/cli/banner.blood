@@ -1,0 +1,13 @@
+namespace vein.cli
+
+pub const VERSION: str = "v0.1.0"
+
+pub fn banner() -> str {
+    let art = r"
+              _
+ _   _____  (_)___
+| | / / _ \/ / __ \
+| |/ /  __/ / / / /
+|___/\___/_/_/ /_/   "
+    "$art$VERSION\n\n\t\tcontext-aware content discovery\n"
+}

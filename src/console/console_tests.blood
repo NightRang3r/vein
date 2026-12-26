@@ -1,0 +1,21 @@
+namespace vein.console
+
+test "log levels follow silent and verbose" {
+    provide { std.sys.Stdio.Capture, Console.Live(Config { color: false, log_color: false }) } {
+        info("hello")
+        verbose("hidden")
+        Console.result("found")
+        assert std.sys.Stdio.Capture.stderr_text()? == "[INF] hello\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "found\n"
+    }
+    provide { std.sys.Stdio.Capture, Console.Live(Config { color: true, silent: true }) } {
+        info("hidden")
+        error("shown")
+        assert std.sys.Stdio.Capture.stderr_text()? == "[\u{1b}[31mERR\u{1b}[0m] shown\n"
+    }
+}
+
+test "printable strips terminal escapes and truncates" {
+    assert printable("a\u{1b}[31mb\nc", 80) == "a [31mb c"
+    assert printable("abcdef", 3) == "abc..."
+}

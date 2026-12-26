@@ -1,0 +1,51 @@
+/// Paths the user wants left alone.
+namespace vein.target
+
+pub struct Excluded {
+    priv paths: Vec<str> = []
+    priv patterns: Vec<regex.Matcher> = []
+}
+
+pub struct BadPattern { pub text: str }
+
+/// An item that starts with `/` and has no regex characters covers that path and all below it.
+/// Anything else is a case-insensitive regex.
+pub fn Excluded.parse(items: Vec<str>) -> Excluded fails { BadPattern } {
+    let out = Excluded {}
+    for item in items {
+        let plain = item.starts_with("/") && !["*", "^", "$", "(", "[", "|", "+", "\\", "?"].any({ c => item.contains(c) })
+        if plain {
+            let path = clean(item)
+            out.paths.push(if path.ends_with("/") { vein.text.slice(path, 0, path.len() - 1) } else { path })
+            continue
+        }
+        let compiled: Option<regex.Matcher> = try regex.Matcher.compile("(?i)$item", regex.CompileOptions { budget: .Runtime })
+        let .Some(m) = compiled else { fail BadPattern { text: item.clone() } }
+        out.patterns.push(m)
+    }
+    out
+}
+
+/// The path as a server reads it, so `/admin/%64elete` and `/x/../admin` don't slip through.
+priv fn clean(path: str) -> str {
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, path)
+    squash(decoded.lower())
+}
+
+pub fn Excluded.none() -> Excluded { Excluded {} }
+
+pub fn Excluded.is_empty(x: Excluded) -> bool { x.paths.is_empty() && x.patterns.is_empty() }
+
+/// `path` may carry a query.
+pub fn Excluded.covers(x: Excluded, path: str) -> bool {
+    if x.is_empty() { return false }
+    let full = clean(path)
+    for p in x.paths {
+        if !full.starts_with(p) { continue }
+        if full.len() == p.len() { return true }
+        let next = full.byte(p.len())
+        if !(std.text.is_ascii_alnum(next) || next == '-' || next == '_') { return true }
+    }
+    x.patterns.any({ m => regex.is_match(m, full) || regex.is_match(m, path) })
+}

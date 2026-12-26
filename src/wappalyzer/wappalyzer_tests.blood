@@ -1,0 +1,92 @@
+namespace vein.wappalyzer
+
+priv fn sample() -> str {
+    r#"{"apps":{
+"WordPress":{"cats":[1,11],"implies":["PHP","MySQL\\;confidence:40"],"headers":{"link":"rel=\"https://api\\.w\\.org/\""},"meta":{"generator":["^wordpress(?: ([\\d.]+))?\\;version:\\1"]},"scriptSrc":["/wp-(?:content|includes)/"],"website":"x"},
+"jQuery":{"cats":[59],"scriptSrc":["jquery[.-]([\\d.]*\\d)[^/]*\\.js\\;version:\\1"]},
+"Shop":{"cats":[6],"js":{"Shop.version":"^(.+)$\\;version:\\1","ShopInit":"","ab":""},"cookies":{"_shop_s":""}},
+"Badge":{"cats":[5],"dom":{"a[href*='badge.io'] > img":{"exists":""},"p.foot":{"text":"Badge v([\\d.]+)\\;version:\\1"},"app-root":{"attributes":{"ng-version":"^([\\d\\.]+)\\;version:\\1"}}}},
+"Sniffer":{"cats":[10],"scripts":["trident/"]},
+"PHP":{"cats":[27],"headers":{"x-powered-by":"^php/?([\\d.]+)?\\;version:\\1"}}}}"#
+}
+
+priv fn seen(e: Engine, m: Vec<Match>) -> Vec<str> {
+    let out = ["${e.apps[x.app].name} ${x.version} ${x.confidence}" for x in m]
+    out.sort()
+    out
+}
+
+priv fn page(html: str) -> Input { Input { html: html.clone(), lower: std.text.ascii_lower_str(html) } }
+
+test "headers, meta, script urls and implied technologies" {
+    let e = load(sample())?
+    let input = page("<META name=Generator content='WordPress 6.4.2'><script src=\"/js/jquery-3.7.1.min.js\"></script>")
+    input.headers = [("x-powered-by", "PHP/8.2.1")]
+    assert seen(e, e.run(input)) == ["PHP 8.2.1 95", "WordPress 6.4.2 95", "jQuery 3.7.1 95"]
+    let .Some(wp) = e.find("WordPress") else { assert false; return }
+    assert wp.category == "cms" && wp.implies.len() == 2 && wp.implies[1].1 == 40
+}
+
+test "selectors, element text and attributes" {
+    let e = load(sample())?
+    assert seen(e, e.run(page("<a href='//badge.io/x'><img src=1></a>"))) == ["Badge  95"]
+    assert e.run(page("<a href='//badge.io/x'><b><img></b></a>")).is_empty()
+    assert seen(e, e.run(page("<p class='x foot'>Made with <b>Badge v2.1</b></p>"))) == ["Badge 2.1 95"]
+    assert seen(e, e.run(page("<app-root ng-version=\"17.0.2\"></app-root>"))) == ["Badge 17.0.2 95"]
+}
+
+test "inline globals count, local-looking and short ones don't" {
+    let e = load(sample())?
+    assert seen(e, e.run(page("<script>window.ShopInit = {}; Shop.version='4.2';</script>"))) == ["Shop  75", "Shop 4.2 75"]
+    assert e.run(page("<script>if (ShopInit == 1) {}; ab=1; x.ShopInit=2; '; ShopInit=3'; // ShopInit=4\n</script>")).is_empty()
+}
+
+test "words in scripts are weak evidence" {
+    let e = load(sample())?
+    assert seen(e, e.run(Input { script: "/trident/.test(navigator.userAgent),'Trident/7'" })) == ["Sniffer  35"]
+}
+
+test "versions" {
+    assert version_from("\\1", ["1.2"]) == "1.2"
+    assert version_from("\\1?a:b", ["x"]) == "a" && version_from("\\1?a:b", [""]) == "b"
+    assert version_from("\\1?\\2:", ["x", "3.1"]) == "3.1"
+    assert version_from("\\3", ["x"]) == ""
+    assert version_from("\\1", ["1.2<script>"]) == "1.2"
+}
+
+test "needles are contained in every match" {
+    assert needles("jquery[.-]([\\d.]*\\d)[^/]*\\.js") == ["jquery"]
+    assert needles("/wp-(?:content|includes)/") == ["/wp-"]
+    assert needles("foobar?baz") == ["fooba"] && needles("abcd*x") == ["abc"] && needles("abc+defg") == ["defg"]
+    assert needles("cdn\\.acme\\.com|acme-js") == ["cdn.acme.com", "acme-js"]
+    assert needles("ab|acme").is_empty() && needles("^[a-z(]+\\d{2,}$").is_empty()
+    let g = Grams.of("hello cdn.acme.com")
+    assert g.allows("hello cdn.acme.com", ["acme"]) && !g.allows("hello cdn.acme.com", ["acne"])
+}
+
+test "patterns the engine can't run are skipped" {
+    assert !Pattern.parse("^(?!.*player).*aniview").test("aniview").hit
+    assert Pattern.parse("images/[\\w-.]+\\.png").test("/images/a-b.c.png").hit
+}
+
+test "html trees" {
+    let html = "<ul><li id=a class='x y'>one<li id=b>two</ul><!-- <i> --><script>if (a<b) {'</div>'}</script><p>tail &amp; <br>end</p></nope>"
+    let t = Tree.parse(html, html)
+    assert parse_selectors("ul > li.y#a")[0].find(t, 9).len() == 1
+    assert parse_selectors("ul li")[0].find(t, 9).len() == 2
+    assert parse_selectors("script:not([src]), b")[0].find(t, 9).len() == 1
+    assert parse_selectors("script ~ p")[0].find(t, 9).len() == 1
+    assert parse_selectors("[class~='y'][id^=a]")[0].find(t, 9).len() == 1
+    assert parse_selectors("i")[0].find(t, 9).is_empty()
+    assert parse_selectors("a:hover, li").len() == 1
+    assert t.text(t.elements.len() - 2) == "tail &amp; end"
+}
+
+test "malformed pages and selectors don't break parsing" {
+    for html in ["<", "<a", "<a b", "<a b=", "<a b='", "<!--", "</", "<script>", "< a>", "<a/>", "<é é='é'>é", "<a b=é\u{2028}>"] { let _ = Tree.parse(html, html).elements.len() }
+    for s in ["", ",", "[", "[a", "[a=", "[a='", "a >", "> a", ":not(", ":not(a", "a,,b", "é", "\\", "a\\", "[a*="] { let _ = parse_selectors(s).len() }
+    let out: Map<str, str> = Map.new()
+    for c in ["a=", "'", "'\\", "window['", "window['é", "/*", "aaaa='é", "x=\\é", "`"] { globals(c, mut out) }
+    for p in ["[", "(", "\\", "[^", "[]", "{", "a{", "(\\", "[\\"] { let _ = needles(p).len() }
+    assert out.contains("aaaa") && Tree.parse("<a b", "<a b").elements.len() == 1
+}

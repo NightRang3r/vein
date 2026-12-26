@@ -1,0 +1,215 @@
+/// Choosing lists for a profile, with the reason for each choice.
+namespace vein.wordlist
+
+pub struct Source {
+    pub name: str
+    pub reason: str
+    pub words: Vec<str>
+    /// Words are absolute paths, requested once, instead of names tried in every directory.
+    pub absolute: bool = false
+}
+
+pub struct Options {
+    pub only: Vec<str> = []
+    pub append: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub extensions: Vec<str> = []
+    /// A SecLists checkout, or a directory laid out like one.
+    pub seclists: str = ""
+    pub mutations: bool = true
+    /// Try what the target itself mentions even when lists are named.
+    pub links: bool = true
+}
+
+pub struct BadList { pub name: str, pub why: str }
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { BadList } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { fail BadList { name: path.clone(), why: "not a built-in list and not a readable text file" } }
+    t
+}
+
+/// Extensions the detected stack serves, each with the technology that suggests it.
+pub fn extensions_for(p: vein.fingerprint.Profile) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (id, exts) in [("php", "php"), ("aspnet", "aspx,ashx,asmx"), ("asp", "asp"), ("struts", "action"), ("coldfusion", "cfm"), ("perl", "cgi,pl")] {
+        if !p.has(id) { continue }
+        for e in exts.split(",") { out.push((e.clone(), id.clone())) }
+    }
+    if p.has("java") && !p.has("spring") {
+        out.push(("jsp", "java"))
+        out.push(("do", "java"))
+    }
+    for path in p.paths {
+        for e in ["php", "aspx", "asp", "jsp", "do", "action", "cfm", "cgi", "pl", "html", "htm", "xhtml", "jsf"] {
+            if path.lower().ends_with(".$e") && !out.any({ o => o.0 == e }) { out.push((e.clone(), "links")) }
+        }
+    }
+    let language = p.techs.any({ t => t.category == "language" || t.category == "framework" || t.category == "cms" || t.category == "app" })
+    if out.is_empty() && !language {
+        for e in ["php", "aspx", "jsp", "html"] { out.push((e.clone(), "no language identified")) }
+    }
+    out
+}
+
+priv fn api_signal(p: vein.fingerprint.Profile, host: str) -> str {
+    for t in p.techs {
+        if t.category == "frontend" && t.id != "jquery" { return "${t.name} front end" }
+        for id in ["swagger", "graphql", "spring", "express", "nestjs", "fastapi", "flask", "django", "golang", "nextjs", "nuxt", "node", "laravel", "rails"] {
+            if t.id == id { return t.name.clone() }
+        }
+    }
+    for path in p.paths {
+        if path.contains("/api") || path.contains("/rest/") || path.contains("/v1/") { return "target mentions $path" }
+    }
+    if host.starts_with("api") { return "host name" }
+    if !p.techs.any({ t => !infrastructure(t) }) { return "stack not identified" }
+    ""
+}
+
+/// Technologies that say little about a site's own paths.
+priv fn infrastructure(t: vein.fingerprint.Tech) -> bool {
+    for c in ["server", "os", "cdn", "cloud", "waf", "database", "library", "service"] {
+        if t.category == c { return true }
+    }
+    false
+}
+
+priv fn source(name: str, reason: str, words: Vec<str>) -> Source {
+    Source { name: name.clone(), reason: reason.clone(), words: words.clone() }
+}
+
+/// A list named on the command line: a built-in name, `seclists/<path>`, or a file.
+priv fn named(name: str, seclists: str, extensions: Vec<str>, append: bool) -> Source needs { std.sys.Fs } fails { BadList } {
+    let all = catalog()
+    if all.find_index({ e => e.name == name }) is .Some(at) {
+        return source(name, "requested", expand(split_builtin(all[at].text), extensions, false))
+    }
+    if name.starts_with("seclists/") {
+        let file = vein.text.after(name, "/")
+        let text = read_seclists(seclists, file)
+        if text.is_empty() { fail BadList { name: name.clone(), why: "not in ${if seclists.is_empty() { "an installed SecLists" } else { seclists }}" } }
+        return source(name, "requested", expand(split_file(text), extensions, append))
+    }
+    let words = split_file(read(name)?)
+    if words.is_empty() { fail BadList { name: name.clone(), why: "no entries" } }
+    source(std.path.file_name(name) ?? name, "requested", expand(words, extensions, append))
+}
+
+/// A list below `Discovery/Web-Content`, empty when it isn't there.
+priv fn read_seclists(dir: str, file: str) -> str needs { std.sys.Fs } {
+    if dir.is_empty() { return "" }
+    for path in ["$dir/Discovery/Web-Content/$file", "$dir/$file"] {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        if text is .Some(t) { return t }
+    }
+    ""
+}
+
+/// SecLists files for the detected technologies. Short lists hold more hits per request, so they go
+/// first.
+priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensions: Vec<str>) -> Vec<Source> needs { std.sys.Fs } {
+    let out: Vec<Source> = []
+    let api = api_signal(p, host)
+    for pair in seclists_map() {
+        let (tag, file) = pair.clone()
+        let at = p.techs.find_index({ t => t.id == tag })
+        let reason = if tag == "any" {
+            "any target"
+        } else if tag == "api" {
+            api.clone()
+        } else if at is .Some(i) {
+            "${p.techs[i].name} ${p.techs[i].confidence}%"
+        } else {
+            ""
+        }
+        let name = "seclists/$file"
+        if reason.is_empty() || out.any({ s => s.name == name }) { continue }
+        let words = expand(split_file(read_seclists(dir, file)), extensions, false)
+        if !words.is_empty() { out.push(source(name, reason, words)) }
+    }
+    out.sort_by { a, b => a.words.len().cmp(b.words.len()) }
+    out
+}
+
+/// Sources for a profile, best matches first. Running it again after the profile grew yields the
+/// earlier sources plus the new ones, under stable names.
+pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> Vec<Source> needs { std.sys.Fs } fails { BadList } {
+    let suggested = extensions_for(p)
+    let explicit = !o.extensions.is_empty()
+    let extensions: Vec<str> = if explicit { [e.replace(".", "") for e in o.extensions] } else { [s.0.clone() for s in suggested] }
+    let out: Vec<Source> = []
+    let linked: Vec<str> = []
+    for path in p.paths {
+        if !vein.fingerprint.is_asset(path) && !path.ends_with(".js") { linked.push(path.clone()) }
+    }
+    let observed = Source { name: "observed", reason: "mentioned by the target", words: linked, absolute: true }
+    if !o.only.is_empty() && o.links && !observed.words.is_empty() && !o.exclude.contains(observed.name) { out.push(observed.clone()) }
+    for name in o.only { out.push(named(name, o.seclists, extensions, explicit)?) }
+    for name in o.append { out.push(named(name, o.seclists, extensions, explicit)?) }
+    if !o.only.is_empty() { return out }
+
+    // Applications before the infrastructure under them, each most certain first.
+    let ranked: Vec<vein.fingerprint.Tech> = []
+    for x in p.techs { if !infrastructure(x) { ranked.push(x.clone()) } }
+    for x in p.techs { if infrastructure(x) { ranked.push(x.clone()) } }
+
+    let auto: Vec<Source> = []
+    auto.push(observed)
+    if o.mutations { auto.push(Source { name: "derived", reason: "variants of mentioned paths", words: derive(p.paths), absolute: true }) }
+    let all = catalog()
+    for tier in [Tier.Specific, Tier.Language, Tier.Exposure, Tier.General] {
+        for tech in ranked {
+            for e in all {
+                if e.tier != tier || !e.tags.contains(tech.id) || auto.any({ s => s.name == e.name }) { continue }
+                auto.push(source(e.name, "${tech.name} ${tech.confidence}%", split_builtin(e.text)))
+            }
+        }
+        for e in all {
+            if e.tier != tier || !e.tags.is_empty() { continue }
+            if e.name == "names" {
+                for ext in extensions {
+                    let why = suggested.find_index({ s => s.0 == ext && !explicit })
+                    let reason = if why is .Some(at) { suggested[at].1.clone() } else { "requested" }
+                    auto.push(source("names.$ext", reason, expand(split_builtin(e.text), [ext.clone()], false)))
+                }
+                continue
+            }
+            let reason = if e.name == "api" { api_signal(p, t.host) } else { "any target" }
+            if !reason.is_empty() { auto.push(source(e.name, reason, split_builtin(e.text))) }
+        }
+        if tier == .Exposure && o.mutations {
+            let words = host_words(t.hostname(), p.cert_names)
+            if !words.is_empty() { auto.push(source("host", "derived from ${words[0]}", host_paths(words))) }
+            auto.push(source("words", "used on the front page", expand(p.words, extensions, true)))
+        }
+    }
+    if !o.exclude.contains("seclists") {
+        for s in from_seclists(p, t.host, o.seclists, extensions) { auto.push(s.clone()) }
+    }
+    for s in auto {
+        let base = vein.text.before(s.name, ".")
+        if s.words.is_empty() || o.exclude.contains(s.name) || (base == "names" && o.exclude.contains(base)) { continue }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// Every distinct path the sources ask for under the target's base, in request order.
+pub fn paths(t: vein.target.Target, sources: Vec<Source>, fold: bool, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for s in sources {
+        for w in s.words {
+            if limit > 0 && out.len() >= limit { return out }
+            let path = join(t.base, w, s.absolute)
+            if seen.insert(if fold { path.lower() } else { path.clone() }) { out.push(path) }
+        }
+    }
+    out
+}
+
+pub fn join(dir: str, word: str, absolute: bool) -> str {
+    if absolute { return if word.starts_with("/") { word.clone() } else { "/$word" } }
+    if word.starts_with("/") { "$dir${vein.text.tail(word, 1)}" } else { "$dir$word" }
+}

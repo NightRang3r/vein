@@ -1,0 +1,41 @@
+namespace vein.ai
+
+priv fn site() -> vein.target.Target fails { vein.target.BadTarget } { vein.target.parse("https://acme.com/app")? }
+
+test "answers are reduced to paths on the target" {
+    let text = "Sure:\n```json\n[\"admin/x\", \"/api/v2/users?id=1\", \"https://evil.com/a\", \"https://acme.com/ok\", \"../etc\", \"a b\", \"/logout\", \"/api/v2/users\", \"q{x}\"]\n```"
+    assert read_paths(site()?, text, 50) == ["/app/admin/x", "/api/v2/users", "/ok", "/app/q%7Bx%7D"]
+    assert read_paths(site()?, "- `/one`\n- two/three\nhello", 50) == ["/one", "/app/two/three"]
+    assert read_paths(site()?, text, 1).len() == 1
+}
+
+test "both reply envelopes" {
+    assert reply_text("{\"content\":[{\"type\":\"thinking\",\"thinking\":\"x\"},{\"type\":\"text\",\"text\":\"[1]\"}]}", .Anthropic)? == "[1]"
+    assert reply_text("{\"id\":1,\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hey\"}}]}", .Chat)? == "hey"
+}
+
+test "keys come from the environment first, then the file" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "env-key")])?) } {
+        let saved: Vec<(str, str)> = [("openai", "file-key"), ("zai", "zk")]
+        assert connect("openai", "", "", saved)?.key == "env-key"
+        assert connect("", "", "", saved)?.provider.id == "openai"
+        assert connect("zai", "glm-x", "", saved)?.provider.model == "glm-x"
+        assert (try connect("deepseek", "", "", saved)).is_err()
+        assert (try connect("nope", "", "", saved)).is_err()
+        assert connect("openai", "", "http://localhost:1/v1/", saved)?.provider.url == "http://localhost:1/v1/chat/completions"
+        assert (try connect("openai", "", "http://evil.com/v1", saved)).is_err()
+    }
+}
+
+test "a round asks and parses, and reports refusals" {
+    let c = Client { provider: providers()[0].clone(), key: "k" }
+    let good = vein.http.Site {}.page("/v1/messages", 200, "{\"content\":[{\"type\":\"text\",\"text\":\"[\\\"/a/b\\\"]\"}]}")
+    provide { vein.http.Http.Fake(move good) } {
+        assert generate(c, site()?, vein.fingerprint.Profile {}, [], [], 10)? == ["/a/b"]
+    }
+    let bad = vein.http.Site {}.page("/v1/messages", 401, "{\"error\":{\"message\":\"invalid x-api-key\"}}")
+    provide { vein.http.Http.Fake(move bad) } {
+        let e = (try generate(c, site()?, vein.fingerprint.Profile {}, [], [], 10)).err()
+        assert e is .Some(x) && x.why == "status 401: invalid x-api-key"
+    }
+}

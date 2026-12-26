@@ -1,0 +1,182 @@
+/// Which built-in list fits which technology, and where SecLists keeps its counterpart.
+namespace vein.wordlist
+
+/// Lower tiers are requested first.
+@derive(Copy, Eq)
+pub enum Tier { Specific, Language, Exposure, General }
+
+pub struct Entry {
+    pub name: str
+    pub about: str
+    pub tier: Tier
+    /// Technology ids that select this list. Empty for lists chosen by other signals.
+    pub tags: Vec<str>
+    pub text: str
+}
+
+priv fn entry(name: str, about: str, tier: Tier, tags: str, text: str) -> Entry {
+    Entry { name: name.clone(), about: about.clone(), tier, tags: vein.text.items(tags), text: text.clone() }
+}
+
+pub fn catalog() -> Vec<Entry> {
+    [
+        entry("wordpress", "WordPress core, REST API, plugins, themes and config backups", .Specific, "wordpress,woocommerce", WORDPRESS),
+        entry("drupal", "Drupal 7-11 paths, settings and private files", .Specific, "drupal", DRUPAL),
+        entry("joomla", "Joomla administrator, manifests, components and API", .Specific, "joomla", JOOMLA),
+        entry("magento", "Magento 1 and 2 configuration, REST and logs", .Specific, "magento", MAGENTO),
+        entry("laravel", "Laravel storage, debug tools and admin packages", .Specific, "laravel", LARAVEL),
+        entry("symfony", "Symfony profiler, front controllers and parameters", .Specific, "symfony", SYMFONY),
+        entry("php-frameworks", "ThinkPHP, CodeIgniter, CakePHP and Yii", .Specific, "thinkphp,codeigniter,cakephp,yii", PHP_FRAMEWORKS),
+        entry("php-apps", "TYPO3, PrestaShop, Moodle, MediaWiki, Nextcloud and other PHP applications", .Specific, "typo3,prestashop,opencart,moodle,mediawiki,nextcloud,roundcube,zabbix,phpmyadmin", PHP_APPS),
+        entry("sharepoint", "SharePoint layouts, services and lists", .Specific, "sharepoint", SHAREPOINT),
+        entry("dotnet-cms", "Umbraco, Sitecore, DNN, Kentico and Sitefinity", .Specific, "umbraco,sitecore", DOTNET_CMS),
+        entry("exchange", "Exchange and OWA virtual directories", .Specific, "exchange", EXCHANGE),
+        entry("spring", "Spring Boot actuators, API docs and gateways", .Specific, "spring", SPRING),
+        entry("tomcat", "Tomcat manager, examples and traversal variants", .Specific, "tomcat", TOMCAT),
+        entry("java-servers", "WebLogic, JBoss, WebSphere and GlassFish", .Specific, "weblogic,jboss,websphere,glassfish", JAVA_SERVERS),
+        entry("java-cms", "Adobe Experience Manager and Liferay", .Specific, "aem,liferay", JAVA_CMS),
+        entry("coldfusion", "ColdFusion and Lucee administration", .Specific, "coldfusion", COLDFUSION),
+        entry("django", "Django admin, auth packages and debug tools", .Specific, "django", DJANGO),
+        entry("nextjs", "Next.js build output, API routes and auth", .Specific, "nextjs", NEXTJS),
+        entry("nuxt", "Nuxt build output and Nitro routes", .Specific, "nuxt", NUXT),
+        entry("jenkins", "Jenkins consoles, APIs and plugins", .Specific, "jenkins", JENKINS),
+        entry("gitlab", "GitLab public pages and API", .Specific, "gitlab", GITLAB),
+        entry("gitea", "Gitea and Forgejo", .Specific, "gitea", GITEA),
+        entry("grafana", "Grafana API and administration", .Specific, "grafana", GRAFANA),
+        entry("elastic", "Elasticsearch, OpenSearch and Kibana", .Specific, "elasticsearch,kibana", ELASTIC),
+        entry("prometheus", "Prometheus and Alertmanager", .Specific, "prometheus", PROMETHEUS),
+        entry("atlassian", "Jira and Confluence", .Specific, "jira,confluence", ATLASSIAN),
+        entry("keycloak", "Keycloak realms and consoles", .Specific, "keycloak", KEYCLOAK),
+        entry("hashicorp", "Vault, Consul and Nomad", .Specific, "vault,consul", HASHICORP),
+        entry("data-apps", "Airflow, Superset, Metabase, RabbitMQ, MinIO, Portainer, Odoo, SonarQube and Nexus", .Specific, "airflow,superset,metabase,rabbitmq,minio,portainer,odoo,sonarqube,nexus", DATA_APPS),
+        entry("network", "VPN gateways, load balancers and hosting panels", .Specific, "fortinet,citrix,f5,cpanel,plesk,webmin", NETWORK),
+        entry("graphql", "GraphQL endpoints and consoles", .Specific, "graphql", GRAPHQL),
+        entry("kubernetes", "Kubernetes API, dashboards and manifests", .Specific, "kubernetes", KUBERNETES),
+        entry("iis", "IIS, FrontPage and Windows roles", .Specific, "iis", IIS),
+        entry("nginx", "Nginx status pages and alias mistakes", .Specific, "nginx", NGINX),
+        entry("apache", "Apache status, CGI and access files", .Specific, "apache", APACHE),
+        entry("cloud", "Cloud and deployment platform files", .Specific, "aws,azure,gcp,cloudfront,vercel,netlify", CLOUD),
+        entry("php", "PHP configuration, Composer and common scripts", .Language, "php", PHP),
+        entry("aspnet", "ASP.NET configuration, handlers and pages", .Language, "aspnet", ASPNET),
+        entry("asp", "Classic ASP pages and Access databases", .Language, "asp", ASP),
+        entry("java", "Java web applications, consoles and servlets", .Language, "java", JAVA),
+        entry("python", "Python applications and notebooks", .Language, "python", PYTHON),
+        entry("ruby", "Rails and Ruby applications", .Language, "ruby", RUBY),
+        entry("node", "Node.js applications and headless CMSs", .Language, "node", NODE),
+        entry("golang", "Go profiling endpoints and services", .Language, "golang", GOLANG),
+        entry("perl", "CGI scripts", .Language, "perl", PERL),
+        entry("exposures", "Version control, secrets, configuration and logs", .Exposure, "", EXPOSURES),
+        entry("api", "REST endpoints and API documentation", .Exposure, "", API),
+        entry("common", "Directories and routes seen on any kind of site", .General, "", COMMON),
+        entry("names", "File names tried with every extension", .General, "", NAMES),
+        entry("backups", "Archives and database dumps", .General, "", BACKUPS),
+    ]
+}
+
+/// SecLists files per technology, relative to `Discovery/Web-Content`. `any` fits every target, `api`
+/// those that look like they have one.
+const SECLISTS: str = r#"
+any common.txt
+any quickhits.txt
+api api/api-endpoints.txt
+api common-api-endpoints-mazen160.txt
+wordpress CMS/wordpress.fuzz.txt
+wordpress CMS/wp-plugins.fuzz.txt
+wordpress CMS/wp-themes.fuzz.txt
+wordpress CMS/trickest-cms-wordlist/wordpress.txt
+drupal URLs/urls-Drupal-7.20.txt
+drupal CMS/drupal-themes.fuzz.txt
+joomla CMS/joomla-plugins.fuzz.txt
+joomla CMS/joomla-themes.fuzz.txt
+joomla CMS/trickest-cms-wordlist/joomla.txt
+django-cms CMS/trickest-cms-wordlist/django-cms.txt
+sharepoint CMS/Sharepoint.txt
+umbraco CMS/Umbraco.txt
+aem CMS/Adobe-AEM_2021.txt
+laravel CMS/trickest-cms-wordlist/laravel.txt
+prestashop CMS/trickest-cms-wordlist/prestashop.txt
+opencart CMS/trickest-cms-wordlist/opencart.txt
+ghost CMS/trickest-cms-wordlist/ghost.txt
+strapi CMS/trickest-cms-wordlist/strapi.txt
+aimeos CMS/trickest-cms-wordlist/aimeos.txt
+bagisto CMS/trickest-cms-wordlist/bagisto.txt
+bolt-cms CMS/trickest-cms-wordlist/bolt.txt
+craft-cms CMS/trickest-cms-wordlist/craftcms.txt
+directus CMS/trickest-cms-wordlist/directus.txt
+erpnext CMS/trickest-cms-wordlist/erpnext.txt
+espocrm CMS/trickest-cms-wordlist/espocrm.txt
+flarum CMS/trickest-cms-wordlist/flarum.txt
+fork-cms CMS/trickest-cms-wordlist/forkcms.txt
+grav CMS/trickest-cms-wordlist/grav.txt
+mautic CMS/trickest-cms-wordlist/mautic.txt
+modx CMS/trickest-cms-wordlist/modx.txt
+modx CMS/modx-revolution-plugins
+nopcommerce CMS/trickest-cms-wordlist/nopcommerce.txt
+october-cms CMS/trickest-cms-wordlist/octobercms.txt
+pagekit CMS/trickest-cms-wordlist/pagekit.txt
+phpbb CMS/trickest-cms-wordlist/phpbb.txt
+pico CMS/trickest-cms-wordlist/pico.txt
+pyrocms CMS/trickest-cms-wordlist/pyrocms.txt
+statamic CMS/trickest-cms-wordlist/statamic.txt
+suitecrm CMS/trickest-cms-wordlist/suitecrm.txt
+sylius CMS/trickest-cms-wordlist/sylius.txt
+zammad CMS/trickest-cms-wordlist/zammad.txt
+bludit CMS/bluedit.txt
+dnn CMS/dotnetnuke.txt
+kentico-cms CMS/kentico-cms-modules-themes.txt
+liferay CMS/liferay_dxp_default_portlets.txt
+matomo-analytics CMS/piwik-3.0.4.txt
+php-nuke CMS/php-nuke.fuzz.txt
+progress-sitefinity CMS/Sitefinity-fuzz.txt
+sitecore CMS/sitecore
+roundcube Roundcube-123.txt
+sap SAP-NetWeaver.txt
+sap CMS/SAP.fuzz.txt
+hcl-domino Domino-Hunter/Domino-Files.txt
+hcl-domino domino-endpoints-coldfusion39.txt
+pulse-secure Service-Specific/PulseSecure-VPN.txt
+php Programming-Language-Specific/Common-PHP-Filenames.txt
+php Programming-Language-Specific/PHP.fuzz.txt
+java JavaServlets-Common.fuzz.txt
+java vulnerability-scan_j2ee-websites_WEB-INF.txt
+spring Programming-Language-Specific/Java-Spring-Boot.txt
+golang Programming-Language-Specific/golang.txt
+rails Programming-Language-Specific/ror.txt
+perl LEGACY-SERVICES/CGIs/CGIs.txt
+elasticsearch Service-Specific/Elasticsearch-Kibana.txt
+kibana Service-Specific/Elasticsearch-Kibana.txt
+gitlab Service-Specific/GitLab.txt
+grafana Service-Specific/Grafana.txt
+websphere Service-Specific/IBM-WebSphere-Application-Server.txt
+jenkins Service-Specific/Jenkins-Hudson.txt
+keycloak Service-Specific/Keycloak-Identity-Access-Management.txt
+kubernetes Service-Specific/Kubernetes.txt
+weblogic Service-Specific/Oracle-WebLogic.txt
+prometheus Service-Specific/Prometheus-Alertmanager.txt
+swagger Service-Specific/Swagger.txt
+confluence Service-Specific/confluence-administration.txt
+apache Web-Servers/Apache.txt
+tomcat Web-Servers/Apache-Tomcat.txt
+iis Web-Servers/IIS.txt
+aspnet Web-Servers/IIS-systemweb.txt
+jboss Web-Servers/JBoss.txt
+glassfish Web-Servers/Glassfish-Sun-Microsystems.txt
+nginx Web-Servers/nginx.txt
+graphql graphql.txt
+coldfusion coldfusion.txt
+coldfusion CMS/ColdFusion.fuzz.txt
+vault hashicorp-vault.txt
+consul hashicorp-consul-api.txt
+"#
+
+/// `(tag, relative path)` pairs.
+pub fn seclists_map() -> Vec<(str, str)> {
+    [(vein.text.before(l, " "), vein.text.after(l, " ")) for l in vein.text.entries(SECLISTS)]
+}
+
+/// Every SecLists file vein can choose on its own, each once.
+pub fn seclists_files() -> Vec<str> {
+    let out: Vec<str> = []
+    for m in seclists_map() { vein.text.push_unique(mut out, m.1) }
+    out
+}

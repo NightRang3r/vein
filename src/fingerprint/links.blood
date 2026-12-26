@@ -1,0 +1,148 @@
+/// Mining paths out of HTML, JavaScript, robots.txt and sitemaps.
+namespace vein.fingerprint
+
+const MAX_LINKS: u64 = 2000
+
+const ASSETS: [str; 22] = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".mp4", ".webm", ".mp3", ".avif", ".less", ".scss", ".map", ".vtt", ".cur"]
+
+pub fn is_asset(path: str) -> bool {
+    let low = path.lower()
+    for ext in ASSETS {
+        if low.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// A quoted string that looks like a path in code: rooted, or `word/word` with an API-ish start.
+priv fn looks_like_path(s: str) -> bool {
+    if s.len() < 2 || s.len() > 200 || s.starts_with("//") || !vein.target.is_path(s) { return false }
+    for bad in ["*", "$", "[", "]", "(", ")", ",", ";", "+", "=>", "\\", "/>", ":"] {
+        if s.contains(bad) { return false }
+    }
+    let letters: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if std.text.is_ascii_alpha(b) { letters += 1 }
+    }
+    if letters < 2 { return false }
+    if s.starts_with("/") { return true }
+    s.starts_with("api/") || s.starts_with("v1/") || s.starts_with("v2/") || s.starts_with("rest/")
+}
+
+/// Every quoted path in a script.
+pub fn script_paths(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let data = std.bytes.of_str(body)
+    let i: u64 = 0
+    while i < data.len() && out.len() < MAX_LINKS {
+        let q = data[i]
+        i += 1
+        if q != '"' && q != '\'' && q != '`' { continue }
+        let end = i
+        while end < data.len() && end - i <= 200 && data[end] != q && data[end] != '\n' { end += 1 }
+        if end >= data.len() || data[end] != q { continue }
+        let text = std.text.from_utf8_lossy(data[i..end])
+        let path = vein.text.before(vein.text.before(text, "?"), "#")
+        if looks_like_path(path) {
+            let rooted = if path.starts_with("/") { path } else { "/$path" }
+            if seen.insert(rooted.clone()) { out.push(rooted) }
+            i = end + 1
+        }
+    }
+    out
+}
+
+/// Same-origin paths a page links to, resolved against it.
+pub fn html_links(t: vein.target.Target, p: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for (name, attr) in [("a", "href"), ("link", "href"), ("script", "src"), ("img", "src"), ("form", "action"), ("iframe", "src"), ("area", "href"), ("source", "src")] {
+        for tag in tags(p.body, p.lower, name) {
+            let link = decode_entities(attribute(tag, attr))
+            if t.resolve(p.path, link) is .Some(path) && out.len() < MAX_LINKS {
+                if seen.insert(path.clone()) { out.push(path.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Paths a robots.txt names. Wildcards are cut at the first `*`, back to the last full segment.
+pub fn robots_paths(t: vein.target.Target, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in body.lines() {
+        let key = vein.text.before(line, ":").trim().lower()
+        if key != "disallow" && key != "allow" { continue }
+        let value = vein.text.before(vein.text.after(line, ":"), "#").trim().replace("$", "")
+        let path = if value.contains("*") {
+            let head = vein.text.before(value, "*")
+            vein.text.slice(head, 0, (head.rfind("/") ?? 0) + if head.is_empty() { 0 } else { 1 })
+        } else {
+            value
+        }
+        if path == "/" { continue }
+        if t.resolve("/", path) is .Some(clean) { vein.text.push_unique(mut out, clean) }
+    }
+    out
+}
+
+pub fn sitemap_paths(t: vein.target.Target, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while out.len() < 500 {
+        let at = body.find_from("<loc>", from) ?? body.len()
+        if at >= body.len() { break }
+        let loc = vein.text.between(body, "<loc>", "</loc>", at) ?? ""
+        if t.resolve("/", decode_entities(loc.trim())) is .Some(path) && path != "/" { vein.text.push_unique(mut out, path) }
+        from = at + 5
+    }
+    out
+}
+
+/// Whether a page is the server's own index of a directory.
+pub fn is_listing(p: Page) -> bool {
+    let title = p.title.lower()
+    title.starts_with("index of ") || title.starts_with("directory listing") || p.lower.contains("[to parent directory]")
+}
+
+const MAX_WORDS: u64 = 60
+
+const STOP_WORDS: str = "about above account across after again against agree allow almost along already also although always among another anyone anything around available back based because been before being below best better between both browser build built came cannot check click close come contact cookie cookies copyright could created days does doing done down during each either else enable english enough even ever every everyone everything example field find first following forward free from full further getting give given goes going good great have having help here hers high home however images including information instead into itself javascript join just keep know large last later latest learn least less like list little long look looking made main make making many maybe menu mode more most much must name need never next none nothing often once only open other others over page pages part people please policy powered previous privacy provide provided ready really required reserved rights same search second section select several shall should show similar simple since site skip small some something started still such sure take terms than that their them then there these they thing things this those three through time today together toggle under until upon used user using very view want ways website week welcome well went were what when where whether which while whole will with within without work would year years your yours"
+
+/// The words a page uses most, headings and links first. Sites name their paths after what they are
+/// about.
+pub fn page_words(p: Page) -> Vec<str> {
+    let stop: Set<str> = Set.new()
+    for w in STOP_WORDS.split(" ") { let _ = stop.insert(w.clone()) }
+    let counts: Map<str, u64> = Map.new()
+    let tree = vein.wappalyzer.Tree.parse(p.body, p.lower)
+    for x in tree.texts {
+        let tag = tree.elements[x.0].tag.clone()
+        if ["script", "style", "noscript", "textarea", "template"].any({ t => t == tag }) { continue }
+        let weight: u64 = if ["title", "h1", "h2", "h3"].any({ t => t == tag }) { 3 } else if tag == "a" { 2 } else { 1 }
+        count_text(decode_entities(x.1), weight, stop, mut counts)
+    }
+    for e in tree.elements {
+        if e.tag != "meta" { continue }
+        let name = (e.get("name") ?? "").lower()
+        if name == "keywords" || name == "description" { count_text(e.get("content") ?? "", 2, stop, mut counts) }
+    }
+    let ranked: Vec<(str, u64)> = []
+    counts.for_each { w, n => ranked.push((w.clone(), n)) }
+    ranked.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    [ranked[i].0.clone() for i in 0..std.num.min(ranked.len(), MAX_WORDS)]
+}
+
+priv fn count_text(text: str, weight: u64, stop: Set<str>, mut counts: Map<str, u64>) {
+    let low = text.lower()
+    let at: u64 = 0
+    while at < low.len() {
+        let start = low.find_byte_from(at, { b => std.text.is_ascii_alpha(b) }) ?? low.len()
+        let end = low.skip_bytes(start, { b => std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b >= 128 })
+        at = end + 1
+        if start >= low.len() { return }
+        let word = vein.text.slice(low, start, end).trim_bytes({ b => b == '-' || b == '_' })
+        if word.len() < 4 || word.len() > 24 || stop.contains(word) || std.bytes.of_str(word).any({ b => b >= 128 }) { continue }
+        counts.insert(word.clone(), (counts.get(word) ?? 0) + weight)
+    }
+}

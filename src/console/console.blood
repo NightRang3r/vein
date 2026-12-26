@@ -1,0 +1,97 @@
+/// Terminal output in the ProjectDiscovery style: `[INF]` lines on stderr, results on stdout.
+namespace vein.console
+
+@derive(Copy, Eq)
+pub enum Level { Info, Warn, Error, Fatal, Verbose, Debug }
+
+@derive(Copy)
+pub struct Config {
+    pub silent: bool = false
+    pub verbose: bool = false
+    pub debug: bool = false
+    /// Colors on stdout and in painted text.
+    pub color: bool = true
+    /// Colors in log labels, which go to stderr.
+    pub log_color: bool = true
+}
+
+pub const RED: str = "31"
+pub const GREEN: str = "32"
+pub const YELLOW: str = "33"
+pub const BLUE: str = "34"
+pub const MAGENTA: str = "35"
+pub const CYAN: str = "36"
+pub const BOLD: str = "1"
+pub const DIM: str = "2"
+pub const BRIGHT_GREEN: str = "92"
+pub const BRIGHT_BLUE: str = "94"
+
+pub service Console {
+    fn log(level: Level, text: str);
+    /// A result line on stdout.
+    fn result(line: str);
+    /// Text for people on stderr, hidden by `-silent`.
+    fn note(text: str);
+    fn paint(code: str, text: str) -> str;
+}
+
+pub fn info(text: str) needs { Console } { Console.log(.Info, text) }
+pub fn warn(text: str) needs { Console } { Console.log(.Warn, text) }
+pub fn error(text: str) needs { Console } { Console.log(.Error, text) }
+pub fn fatal(text: str) needs { Console } { Console.log(.Fatal, text) }
+pub fn verbose(text: str) needs { Console } { Console.log(.Verbose, text) }
+pub fn debug(text: str) needs { Console } { Console.log(.Debug, text) }
+
+/// Target-controlled text, safe to print: control bytes can't move the cursor or recolor a terminal.
+pub fn printable(text: str, max: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count >= max {
+            out.push("...")
+            break
+        }
+        let control = c < 32 || (c >= 127 && c < 160) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+        out.push_scalar(if control { ' ' } else { c })
+        count += 1
+    }
+    out.trim()
+}
+
+priv fn paint_if(on: bool, code: str, text: str) -> str {
+    if on { "\u{1b}[${code}m$text\u{1b}[0m" } else { text.clone() }
+}
+
+pub layer Console.Live(config: Config): Console needs { std.sys.Stdio } {
+    fn log(level: Level, text: str) {
+        let (label, color): (str, str) = match level {
+            .Info => ("INF", BLUE),
+            .Warn => ("WRN", YELLOW),
+            .Error => ("ERR", RED),
+            .Fatal => ("FTL", RED),
+            .Verbose => ("VER", BLUE),
+            .Debug => ("DBG", MAGENTA),
+        }
+        let shown = match level {
+            .Info | .Warn => !config.silent,
+            .Error | .Fatal => true,
+            .Verbose => (config.verbose || config.debug) && !config.silent,
+            .Debug => config.debug && !config.silent,
+        }
+        if shown { std.sys.Stdio.eprintln("[${paint_if(config.log_color, color, label)}] $text") }
+    }
+
+    fn result(line: str) {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$line\n") ?? false
+    }
+
+    fn note(text: str) {
+        if !config.silent { std.sys.Stdio.eprintln(text) }
+    }
+
+    fn paint(code: str, text: str) -> str { paint_if(config.color, code, text) }
+}
+
+pub fn status_color(status: u64) -> str {
+    if status >= 500 { RED } else if status >= 400 { MAGENTA } else if status >= 300 { YELLOW } else { GREEN }
+}

@@ -1,0 +1,60 @@
+namespace vein.app
+
+priv fn moved(to: str) -> vein.http.Response { vein.http.Response { status: 301, headers: [vein.http.Header { name: "location", value: to.clone() }] } }
+
+priv fn web() -> vein.http.Site {
+    vein.http.Site { fallback: vein.http.Response { error: "no route" } }
+        .with("http://a.com/", moved("https://a.com/"))
+        .with("https://a.com/", moved("/en"))
+        .with("https://a.com/en", moved("https://www.a.com/en/"))
+        .page("https://www.a.com/en/", 200, "hi")
+        .with("https://old.com/", moved("https://new.com/start"))
+        .page("https://new.com/start", 200, "hi")
+        .with("https://old.com/app/", moved("https://new.com/portal/x"))
+        .page("https://new.com/portal/x", 200, "hi")
+        .with("https://plain.com/", moved("http://plain.com/"))
+        .page("http://plain.com/", 200, "hi")
+        .with("http://broken.com/", moved("https://broken.com/"))
+        .with("http://loop.com/", moved("http://www.loop.com/"))
+        .with("http://www.loop.com/", moved("http://loop.com/"))
+        .page("http://only.com/", 200, "hi")
+}
+
+priv fn lands(url: str, anywhere: bool) -> str needs { vein.http.Http, vein.console.Console } fails { vein.target.BadTarget } {
+    settle(vein.target.parse(url)?, anywhere, false).root()
+}
+
+test "targets settle where their front page leads, within the site" {
+    provide { vein.http.Http.Fake(web()), vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        assert lands("http://a.com", false)? == "https://www.a.com/"
+        assert lands("only.com", false)? == "http://only.com/"
+        assert lands("http://broken.com", false)? == "http://broken.com/"
+        assert lands("http://loop.com", false)? == "http://www.loop.com/"
+        assert lands("https://plain.com", false)? == "https://plain.com/"
+        assert lands("plain.com", false)? == "http://plain.com/"
+    }
+}
+
+test "other hosts are only followed when asked" {
+    provide { vein.http.Http.Fake(web()), vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        assert lands("https://old.com", false)? == "https://old.com/"
+        assert lands("https://old.com", true)? == "https://new.com/"
+        assert lands("https://old.com/app", true)? == "https://new.com/portal/"
+        assert lands("https://plain.com", true)? == "http://plain.com/"
+    }
+}
+
+test "progress files survive a round trip" {
+    let p = Progress { path: "/x", finished: ["https://a.com/"], stopped: [vein.scan.Saved { root: "https://b.com/", ai: ["/ai path"], done: [n * 1_234_567_891_011 for n in 0u64..250], marks: [vein.scan.Mark { path: "/a/b", source: "my list", depth: 1, hops: 2 }] }] }
+    let .Some(back) = parse_progress("/x", p.render()) else { assert false; return }
+    let s = back.stopped[0].clone()
+    assert back.finished == ["https://a.com/"] && s.root == "https://b.com/" && s.ai == ["/ai path"] && s.done == p.stopped[0].done
+    assert s.marks[0].path == "/a/b" && s.marks[0].source == "my list" && s.marks[0].depth == 1 && s.marks[0].hops == 2
+    assert parse_progress("/x", "") is .None && parse_progress("/x", "hello") is .None
+    let _ = parse_progress("/x", "vein resume 1\ndone 12\nmark x\ntarget a\ndone zz\n")
+}
+
+test "durations" {
+    assert duration("90") == .Some(90) && duration("90s") == .Some(90) && duration("30m") == .Some(1800) && duration("2h") == .Some(7200)
+    for bad in ["", "m", "0", "1x", "-5", "1.5h"] { assert duration(bad) is .None }
+}

@@ -1,0 +1,261 @@
+namespace vein.scan
+
+priv fn html(status: u64, body: str) -> vein.http.Response {
+    vein.http.Response { status, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: "text/html" }] }
+}
+
+priv fn moved(to: str) -> vein.http.Response {
+    vein.http.Response { status: 301, headers: [vein.http.Header { name: "location", value: to.clone() }] }
+}
+
+priv fn options() -> Options fails { BadRange } { Options { rules: Rules { codes: ranges(DEFAULT_CODES)? } } }
+
+priv fn engine(move o: Options) -> Engine fails { vein.target.BadTarget, vein.fingerprint.BadSignature } {
+    Engine.new(vein.target.parse("http://a.com")?, vein.fingerprint.Profile {}, vein.fingerprint.Board.new(vein.fingerprint.parse_signatures(vein.fingerprint.BUILTIN)?), vein.wordlist.Options {}, move o)
+}
+
+priv fn list(words: Vec<str>) -> vein.wordlist.Source { vein.wordlist.Source { name: "t", reason: "", words: words.clone() } }
+
+priv fn found(e: Engine) -> Vec<str> {
+    let out = [f.path.clone() for f in e.findings]
+    out.sort()
+    out
+}
+
+test "status ranges" {
+    let r = ranges("200,300-399")?
+    assert within(r, 200) && within(r, 350) && !within(r, 201)
+    assert within(ranges("all")?, 999)
+    assert (try ranges("5-1")).is_err() && (try ranges("x")).is_err()
+}
+
+test "looks and names" {
+    assert look_of("/a/b.PHP") == "*.php" && look_of("/a/.env") == ".*" && look_of("/a/b/") == "*/" && look_of("/.htaccess") == ".ht*"
+    assert look_of("/x?a=1") == "x?*=1" && look_of("/?a=1") == "?*=1"
+    assert parent_of("/a/b/") == "/a/" && parent_of("/a") == "/" && parent_of("/") == "/" && name_of("/a/b/") == "b"
+}
+
+test "variant looks" {
+    assert variant_look("/a/x.php.bak", "/a/x.php", "/a/") == "x.php.*"
+    assert variant_look("/a/x_old.php", "/a/x.php", "/a/") == "x_*.php"
+    assert variant_look("/a/x2.php", "/a/x.php", "/a/") == "x*.php"
+    assert variant_look("/x_old/", "/x/", "/") == "x_*/"
+    assert variant_look("/login/", "/login", "/") == "login/*"
+    assert variant_look("/a/.x.php.swp", "/a/x.php", "/a/") == ".x.php.*"
+}
+
+test "scripts that mention a stack don't add it" {
+    let script = vein.http.Response { status: 200, body: "'x.jsp','/wp-content/','__VIEWSTATE'", headers: [vein.http.Header { name: "content-type", value: "text/javascript" }] }
+    let site = vein.http.Site {}.with("/app.js", script)
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["app.js"]))
+        e.run()
+        assert e.findings.len() == 1 && e.profile.techs.is_empty()
+    }
+}
+
+test "soft 404 pages that echo the path are dropped" {
+    let site = vein.http.Site { fallback: html(200, "<title>Oops</title>nothing at {path} here") }
+        .with("/real", html(200, "<title>Real</title>this one has its own content"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["admin", "real", "x", "login/", "a.php", "deep/er/path", ".env"]))
+        e.run()
+        assert found(e) == ["/real"]
+    }
+}
+
+test "wildcards for one kind of name don't hide the rest" {
+    let site = vein.http.Site {}.with("/.env", html(403, "no")).with("*.php", html(200, "")).with("/admin", moved("http://a.com/admin/")).with("/admin/", html(200, "panel"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["index.php", "x.php", ".env", "admin"]))
+        e.run()
+        assert found(e) == ["/.env", "/admin", "/admin/"]
+    }
+}
+
+test "links, backups and new technologies extend the scan" {
+    let site = vein.http.Site {}
+        .with("/blog", moved("/blog/"))
+        .with("/blog/", html(200, "<link href=\"/blog/wp-content/x.css\"><a href=\"/hidden-page\">x</a>"))
+        .with("/hidden-page", html(200, "hidden"))
+        .with("/blog/wp-login.php", html(200, "login"))
+        .with("/blog/wp-login.php.bak", html(200, "source"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["blog"]))
+        e.run()
+        assert e.profile.has("wordpress")
+        assert found(e) == ["/blog", "/blog/", "/blog/wp-login.php", "/blog/wp-login.php.bak", "/hidden-page"]
+    }
+}
+
+test "recursion stays within its depth" {
+    let site = vein.http.Site {}.with("/a", moved("/a/")).with("/a/a", moved("/a/a/")).with("/a/a/a", moved("/a/a/a/")).with("/a/b", html(200, "b"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.depth = 1
+        o.adaptive = false
+        let e = engine(o)?
+        e.add(list(["a", "b"]))
+        e.run()
+        assert found(e) == ["/a", "/a/a", "/a/b"]
+    }
+}
+
+test "a dead host stops the scan" {
+    let site = vein.http.Site { fallback: vein.http.Response { error: "Connection refused" } }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.max_errors = 3
+        let e = engine(o)?
+        e.add(list(["a", "b", "c", "d", "e"]))
+        e.run()
+        assert e.stopped.starts_with("3 errors")
+    }
+}
+
+test "many look-alike findings are cut short" {
+    let site = vein.http.Site { fallback: html(404, "x") }.with("*x", html(403, "denied by policy"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["n${i}x" for i in 0u64..40]))
+        e.run()
+        assert e.findings.len() == 12
+    }
+}
+
+test "short paths inside a catch-all page don't defeat calibration" {
+    let site = vein.http.Site { fallback: html(200, "<div id=root></div><script src=\"/js/main.js\"></script>") }.with("/api", html(200, "real api answer here"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["js", "js/", "js/main", "x", "api"]))
+        e.run()
+        assert found(e) == ["/api"]
+    }
+}
+
+test "login walls and prefix routes" {
+    let site = vein.http.Site { fallback: vein.http.Response { status: 302, headers: [vein.http.Header { name: "location", value: "/login?next={path}" }] } }
+        .with("/login", html(200, "sign in"))
+        .with("/login.php", html(200, "sign in"))
+        .with("/health", html(200, "OK"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["log/", "api/login", "health", "login"]))
+        e.run()
+        assert found(e) == ["/health", "/login"]
+    }
+}
+
+test "hidden files are compared with what their extension's handler answers" {
+    assert handler_look("/a/.env.PHP") == ".*.php" && handler_look("/.env") == "" && handler_look("/a.php") == "" && handler_look("/.git/") == ""
+    let site = vein.http.Site {}.with("*.php", html(200, "nothing here")).with("/.env.json", html(200, "{}"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null, std.sys.MemFs } {
+        let e = engine(options()?)?
+        e.add(list([".env.php", ".env.json"]))
+        e.run()
+        assert found(e) == ["/.env.json"]
+    }
+}
+
+priv fn numbered(n: u64) -> Vec<str> { ["p$i" for i in 0u64..n] }
+
+test "a block is waited out and what it swallowed is asked again" {
+    let site = vein.http.Site { block_from: 100, block_to: 142 }
+    for i in 0u64..40 { site = site.page("/p${i * 10}", 200, "x ".repeat(i + 1)) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        let e = engine(o)?
+        e.add(list(numbered(400)))
+        e.run()
+        assert e.stopped == "" && e.findings.len() == 40 && !e.findings.any({ f => f.status == 403 })
+    }
+}
+
+test "a block that stays ends the scan without block pages among the findings" {
+    let site = vein.http.Site { block_from: 100, block_to: 100_000 }.page("/p5", 200, "real")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        let e = engine(o)?
+        e.add(list(numbered(2000)))
+        e.run()
+        assert e.stopped.contains("blocks every request") && found(e) == ["/p5"]
+        assert vein.http.Http.stats().requests < 200
+        let s = e.saved()
+        assert s.marks.len() == 1 && s.done.len() > 60 && s.done.len() < 100
+    }
+}
+
+test "a protected area is not a block" {
+    let site = vein.http.Site {}
+    for i in 0u64..200 { site = site.page("/p$i", 403, "no") }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.calibrate = false
+        let e = engine(o)?
+        e.add(list(numbered(300)))
+        e.run()
+        assert e.stopped == "" && e.findings.len() == 200
+    }
+}
+
+test "a stopped scan continues where it was, without repeats" {
+    let site = vein.http.Site {}.with("/p3", html(200, "<a href=\"/linked-one\">x</a>")).page("/linked-one", 200, "one").page("/p90", 200, "late")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 4
+        let a = engine(o)?
+        a.add(list(numbered(100)))
+        for _ in 0u64..50 { let _ = a.step() }
+        a.stop("test")
+        a.run()
+        let s = a.saved()
+        assert found(a).contains("/p3") && !found(a).contains("/p90")
+        let before = vein.http.Http.stats().requests
+        let o = options()?
+        let b = engine(o)?
+        b.resume(s)
+        b.add(list(numbered(100)))
+        b.run()
+        assert found(b) == ["/linked-one", "/p3", "/p90"]
+        assert vein.http.Http.stats().requests - before < 80
+    }
+}
+
+priv fn index(t: str, l: str) -> vein.http.Response { html(200, "<title>Index of $t</title><a href=\"../\">up</a>$l") }
+
+test "listings are read to the bottom and not guessed at" {
+    let site = vein.http.Site {}.with("/files", moved("/files/")).with("/files/", index("/files", "<a href=\"a/\">a</a>"))
+        .with("/files/a/", index("/files/a", "<a href=\"b/\">b</a>")).with("/files/a/b/", index("/files/a/b", "<a href=\"c/\">c</a>"))
+        .with("/files/a/b/c/", index("/files/a/b/c", "<a href=\"dump-1.sql\">d</a>")).page("/files/a/b/c/dump-1.sql", 200, "CREATE")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.mutations = false
+        let e = engine(o)?
+        let words = numbered(300)
+        words.push("files")
+        e.add(list(words))
+        e.run()
+        assert found(e).contains("/files/a/b/c/dump-1.sql")
+        assert vein.http.Http.stats().requests < 400
+    }
+}
+
+test "words from pages are tried, excluded paths are not" {
+    let site = vein.http.Site {}.with("/shop", html(200, "<h1>Falconry gauntlets</h1><a href=\"/shop/delete\">x</a>")).page("/falconry", 200, "f").page("/shop/delete", 200, "gone")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.excluded = vein.target.Excluded.parse(["/shop/delete"])?
+        let e = engine(o)?
+        e.add(list(["shop"]))
+        e.run()
+        assert found(e) == ["/falconry", "/shop"]
+    }
+}

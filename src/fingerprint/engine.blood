@@ -1,0 +1,211 @@
+/// The fingerprinting run: passive reading, then active probes, then behaviour.
+namespace vein.fingerprint
+
+pub struct Profile {
+    pub techs: Vec<Tech> = []
+    pub status: u64 = 0
+    pub title: str = ""
+    pub server: str = ""
+    pub ip: str = ""
+    pub protocol: str = ""
+    pub length: u64 = 0
+    pub favicon: str = ""
+    /// Host names the certificate vouches for.
+    pub cert_names: Vec<str> = []
+    /// Paths the target itself mentions: links, scripts, robots.txt, sitemaps.
+    pub paths: Vec<str> = []
+    /// What the front page talks about, most used first.
+    pub words: Vec<str> = []
+    /// Methods from the `Allow` header.
+    pub methods: Vec<str> = []
+    pub case_insensitive: bool = false
+    pub error: str = ""
+}
+
+pub fn Profile.has(p: Profile, id: str) -> bool { p.techs.any({ t => t.id == id }) }
+
+const MAX_SCRIPTS: u64 = 15
+const MAX_HOPS: u64 = 5
+
+/// Extensions whose handler shows in how a missing file is refused, with the technology that owns it.
+const HANDLERS: [(str, str); 9] = [("php", "php"), ("aspx", "aspnet"), ("asp", "asp"), ("jsp", "java"), ("do", "java"), ("action", "struts"), ("cfm", "coldfusion"), ("pl", "perl"), ("py", "python")]
+
+/// A name no real site has.
+pub fn random_name() -> str needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(6) ?? [7, 3, 9, 1, 5, 8]
+    "vn${std.enc.hex_str(raw)}"
+}
+
+/// The parts of a refusal that don't depend on the requested name.
+priv fn refusal(r: vein.http.Response, name: str) -> str {
+    let body = r.body.replace(name, "")
+    "${r.status}:${vein.text.count_words(body)}:${vein.text.count_lines(body)}:${r.content_type()}"
+}
+
+priv fn absorb(mut paths: Vec<str>, more: Vec<str>) {
+    let seen: Set<str> = Set.new()
+    for p in paths { let _ = seen.insert(p.clone()) }
+    for p in more {
+        if p != "/" && seen.insert(p.clone()) { paths.push(p.clone()) }
+    }
+}
+
+/// Follows same-origin redirects from the front page, observing every hop.
+priv fn read_front(t: vein.target.Target, mut b: Board, mut out: Profile) -> Page needs { vein.http.Http } {
+    let path = t.base.clone()
+    let page = Page { path: path.clone() }
+    for hop in 0..MAX_HOPS {
+        let r = vein.http.fetch(vein.http.Request { url: t.at(path), want_cert: hop == 0 && t.scheme == "https" })
+        if !r.ok() {
+            if hop == 0 { out.error = r.error.clone() }
+            return page
+        }
+        page = Page.from(r, path)
+        b.observe(page)
+        if hop == 0 {
+            out.status = r.status
+            out.server = r.header("server")
+            out.ip = r.ip.clone()
+            out.protocol = r.protocol.clone()
+            out.length = r.length
+            b.observe_cert(r.cert)
+            for line in r.cert {
+                if !line.contains("Alternative Name") { continue }
+                for san in vein.text.after(line, ":").split(",") {
+                    if san.contains("DNS:") { vein.text.push_unique(mut out.cert_names, vein.text.after(san, "DNS:").trim().lower()) }
+                }
+            }
+        }
+        out.title = page.title.clone()
+        let links = html_links(t, page)
+        b.observe_links(links)
+        absorb(mut out.paths, links)
+        absorb(mut out.paths, script_paths(r.body))
+        let location = r.header("location")
+        if r.status < 300 || r.status >= 400 || location.is_empty() { return page }
+        let .Some(next) = t.resolve(path, location) else { return page }
+        absorb(mut out.paths, [next.clone()])
+        if next == path { return page }
+        path = next
+    }
+    page
+}
+
+/// Asks for things that don't exist: error pages name servers and frameworks, and a different
+/// refusal for `x.php` than for `x` means something handles PHP.
+priv fn read_refusals(t: vein.target.Target, mut b: Board) -> str needs { vein.http.Http, std.sys.Random } {
+    let name = random_name()
+    let reqs: Vec<vein.http.Request> = [
+        vein.http.Request.get("${t.root()}$name"),
+        vein.http.Request.get("${t.root()}$name.html"),
+        vein.http.Request.get("${t.root()}$name/"),
+        vein.http.Request.get(t.at("/%")),
+        vein.http.Request { url: t.root(), method: "VEIN" },
+    ]
+    for h in HANDLERS { reqs.push(vein.http.Request.get("${t.root()}$name.${h.0}")) }
+    let got = vein.http.fetch_all(move reqs)
+    let missing = got[0].body.lower()
+    for r in got {
+        // A wildcard site answers 200 to everything: that body is a page, not a refusal.
+        if r.ok() && r.status >= 400 { b.observe_error(Page.from(r, "")) }
+    }
+    let plain = refusal(got[0], name)
+    if !got[0].ok() || plain != refusal(got[1], name) { return missing }
+    let odd: Vec<(str, str)> = []
+    for i in 0..HANDLERS.len() {
+        let r = got[5 + i].clone()
+        if r.ok() && r.status != 429 && refusal(r, name) != plain { odd.push((HANDLERS[i].0.clone(), HANDLERS[i].1.clone())) }
+    }
+    // Many odd ones out point at a filter in front of the site, not at handlers.
+    if odd.len() <= 3 {
+        for o in odd { b.add(o.1, 65, "", "behaviour .${o.0} refused differently") }
+    }
+    missing
+}
+
+priv fn read_favicon(t: vein.target.Target, front: Page, mut b: Board) -> str needs { vein.http.Http } {
+    let path = "/favicon.ico"
+    for tag in tags(front.body, front.lower, "link") {
+        if attribute(tag, "rel").lower().contains("icon") && t.resolve(front.path, attribute(tag, "href")) is .Some(p) {
+            path = p
+            break
+        }
+    }
+    let r = vein.http.fetch(vein.http.Request { url: t.at(path), want_raw: true })
+    if !r.ok() || r.status != 200 || r.raw.is_empty() || r.content_type() == "text/html" { return "" }
+    let hash = favicon_hash(r.raw)
+    b.observe_favicon(hash)
+    hash
+}
+
+priv fn read_probes(t: vein.target.Target, mut b: Board, missing: str) needs { vein.http.Http } {
+    let paths = b.probe_paths()
+    let prefix = vein.text.slice(t.base, 0, t.base.len() - 1)
+    let got = vein.http.fetch_all([vein.http.Request.get(t.at("$prefix$p")) for p in paths])
+    for i in 0..got.len() {
+        let r = got[i].clone()
+        if !r.ok() || r.status == 404 || r.status == 429 { continue }
+        let page = Page.from(r, paths[i])
+        b.observe_probe(page, missing)
+    }
+}
+
+priv fn read_well_known(t: vein.target.Target, mut out: Profile, mut b: Board) needs { vein.http.Http } {
+    let got = vein.http.fetch_all([
+        vein.http.Request.get(t.at("/robots.txt")),
+        vein.http.Request.get(t.at("/sitemap.xml")),
+        vein.http.Request { url: t.root(), method: "OPTIONS" },
+    ])
+    if got[0].status == 200 && got[0].content_type() != "text/html" { absorb(mut out.paths, robots_paths(t, got[0].body)) }
+    if got[1].status == 200 { absorb(mut out.paths, sitemap_paths(t, got[1].body)) }
+    if got[2].ok() {
+        b.observe_error(Page { path: "", headers: got[2].headers.clone() })
+        for m in got[2].header("allow").split(",") { vein.text.push_unique(mut out.methods, m.trim().upper()) }
+    }
+}
+
+/// Reads linked scripts for endpoints and checks whether the file system cares about case.
+priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b: Board, missing: str) needs { vein.http.Http } {
+    let sources: Vec<str> = []
+    for s in front.scripts {
+        if t.resolve(front.path, s) is .Some(p) && sources.len() < MAX_SCRIPTS { vein.text.push_unique(mut sources, p) }
+    }
+    if sources.is_empty() { return }
+    let got = vein.http.fetch_all([vein.http.Request.get(t.at(p)) for p in sources])
+    let sample: Option<u64> = .None
+    for i in 0..got.len() {
+        let r = got[i].clone()
+        if !r.ok() || r.status != 200 || r.content_type() == "text/html" { continue }
+        if sample.is_none() && r.length > 0 && !r.truncated { sample = .Some(i) }
+        b.observe(Page { path: sources[i].clone(), headers: r.headers.clone() })
+        absorb(mut out.paths, script_paths(r.body))
+        b.observe_script(r.body)
+    }
+    let .Some(i) = sample else { return }
+    let cut = (sources[i].rfind("/") ?? 0) + 1
+    let file = vein.text.tail(sources[i], cut)
+    let flipped = "${vein.text.slice(sources[i], 0, cut)}${file.upper()}"
+    if file == file.upper() { return }
+    let r = vein.http.fetch(vein.http.Request.get(t.at(flipped)))
+    if r.ok() && r.status == 200 && r.body == got[i].body && r.body.lower() != missing {
+        out.case_insensitive = true
+        b.add("windows", 60, "", "behaviour paths ignore case")
+    }
+}
+
+/// Builds the target's profile. `level` 1 reads the front page, 2 adds probes, 3 adds scripts.
+pub fn run(t: vein.target.Target, mut b: Board, level: u64) -> Profile needs { vein.http.Http, std.sys.Random } {
+    let out = Profile {}
+    let front = read_front(t, mut b, mut out)
+    if !out.error.is_empty() { return out }
+    if front.status < 300 { out.words = page_words(front) }
+    if level >= 2 {
+        let missing = read_refusals(t, mut b)
+        out.favicon = read_favicon(t, front, mut b)
+        read_well_known(t, mut out, mut b)
+        read_probes(t, mut b, missing)
+        if level >= 3 { read_scripts(t, front, mut out, mut b, missing) }
+    }
+    out.techs = b.verdict()
+    out
+}

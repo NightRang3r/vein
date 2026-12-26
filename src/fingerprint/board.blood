@@ -1,0 +1,203 @@
+/// Combining evidence into detected technologies.
+namespace vein.fingerprint
+
+pub struct Tech {
+    pub id: str
+    pub name: str
+    pub category: str
+    pub version: str = ""
+    /// Percent, from independent pieces of evidence.
+    pub confidence: u64 = 0
+    pub evidence: Vec<str> = []
+}
+
+/// Detections below this are reported nowhere and select nothing.
+pub const THRESHOLD: u64 = 50
+
+pub struct Board {
+    pub signatures: Vec<Signature>
+    pub found: Map<str, Tech>
+    /// `signature:rule` pairs already counted, so one rule can't add up over many pages.
+    priv used: Set<str>
+    /// Ids whose Wappalyzer entry is merged into `signatures`.
+    priv adopted: Set<str>
+    priv wappalyzer: vein.wappalyzer.Engine
+    /// How often pages of one template were read.
+    priv templates: Map<str, u64>
+}
+
+/// Pages sharing a template reveal the same technologies, so only the first few are read in full.
+const TEMPLATE_READS: u64 = 3
+
+pub fn Board.new(move signatures: Vec<Signature>) -> Board {
+    Board { signatures, found: Map.new(), used: Set.new(), adopted: Set.new(), wappalyzer: vein.wappalyzer.Engine.empty(), templates: Map.new() }
+}
+
+/// Adds Wappalyzer's rules to vein's own signatures.
+pub fn Board.with_wappalyzer(move b: Board, move engine: vein.wappalyzer.Engine) -> Board {
+    b.wappalyzer = engine
+    b
+}
+
+/// Makes a Wappalyzer technology known under its id, along with what it implies.
+priv fn Board.adopt(mut b: Board, app: vein.wappalyzer.App) -> str {
+    let id = vein.wappalyzer.id_of(app.name)
+    if !b.adopted.insert(id.clone()) { return id }
+    let implies: Vec<Implied> = []
+    for i in app.implies { implies.push(Implied { id: vein.wappalyzer.id_of(i.0), confidence: i.1 }) }
+    if b.signatures.find_index({ s => s.id == id }) is .Some(at) {
+        for i in implies {
+            if !b.signatures[at].implies.any({ x => x.id == i.id }) { b.signatures[at].implies.push(i.clone()) }
+        }
+    } else {
+        b.signatures.push(Signature { id: id.clone(), name: app.name.clone(), category: app.category.clone(), implies, rules: [] })
+    }
+    for i in app.implies {
+        if b.wappalyzer.find(i.0) is .Some(next) { let _ = b.adopt(next) }
+    }
+    id
+}
+
+priv fn Board.consult(mut b: Board, input: vein.wappalyzer.Input) {
+    for m in b.wappalyzer.run(input) {
+        if !b.used.insert("wappalyzer:${m.rule}") { continue }
+        let app = b.wappalyzer.apps[m.app].clone()
+        let id = b.adopt(app)
+        b.add(id, m.confidence, m.version, m.evidence)
+    }
+}
+
+/// Takes a technology as given, whether vein or Wappalyzer knows it.
+pub fn Board.assume(mut b: Board, id: str, version: str) {
+    if b.wappalyzer.apps.find_index({ a => vein.wappalyzer.id_of(a.name) == id }) is .Some(at) {
+        let app = b.wappalyzer.apps[at].clone()
+        let _ = b.adopt(app)
+    }
+    b.add(id, 100, version, "requested")
+}
+
+/// Source of a script the target serves.
+pub fn Board.observe_script(mut b: Board, code: str) { b.consult(vein.wappalyzer.Input { script: code.clone() }) }
+
+pub fn Board.add(mut b: Board, id: str, confidence: u64, version: str, evidence: str) {
+    let .Some(at) = b.signatures.find_index({ s => s.id == id }) else { return }
+    let old = b.found.get(id) ?? Tech { id: id.clone(), name: b.signatures[at].name.clone(), category: b.signatures[at].category.clone() }
+    old.confidence = 100 - (100 - old.confidence) * (100 - std.num.min(confidence, 100)) / 100
+    if version.len() > old.version.len() { old.version = version.clone() }
+    vein.text.push_unique(mut old.evidence, evidence)
+    b.found.insert(id.clone(), old)
+}
+
+priv fn kind_name(k: RuleKind) -> str {
+    match k {
+        .Header => "header",
+        .Cookie => "cookie",
+        .Body => "body",
+        .Title => "title",
+        .Generator => "generator",
+        .Script => "script",
+        .Link => "link",
+        .Cert => "certificate",
+        .Error => "error page",
+        .Favicon => "favicon",
+        .Probe => "probe",
+    }
+}
+
+priv fn describe(r: Rule) -> str {
+    let what = if r.arg.is_empty() { r.pattern.clone() } else { r.arg.clone() }
+    "${kind_name(r.kind)} ${vein.console.printable(what, 60)}"
+}
+
+/// Applies every rule accepted by `wanted`, asking `probe` whether it hits.
+priv fn Board.apply(mut b: Board, wanted: Rule -> bool, probe: Rule -> Hit) {
+    let hits: Vec<(str, u64, str, str)> = []
+    for s in b.signatures {
+        for i in 0..s.rules.len() {
+            let r = s.rules[i].clone()
+            let key = "${s.id}:$i"
+            if !wanted(r) || b.used.contains(key) { continue }
+            let hit = probe(r)
+            if hit.hit { hits.push((s.id.clone(), i, hit.version, describe(r))) }
+        }
+    }
+    for h in hits {
+        let (id, i, version, evidence) = h.clone()
+        let _ = b.used.insert("$id:$i")
+        let .Some(at) = b.signatures.find_index({ s => s.id == id }) else { continue }
+        let weight = b.signatures[at].rules[i].confidence
+        b.add(id, weight, version, evidence)
+    }
+}
+
+/// Everything an ordinary page says about its stack.
+pub fn Board.observe(mut b: Board, p: Page) {
+    b.apply({ r => !(r.kind is .Error | .Probe | .Favicon | .Cert) }, { r => p.check(r) })
+    let template = "${p.generator}\n${if p.scripts.is_empty() { p.title.clone() } else { std.text.join(p.scripts, "\n") }}"
+    let reads = b.templates.get(template) ?? 0
+    b.templates.insert(template, reads + 1)
+    b.consult(p.input(reads < TEMPLATE_READS))
+}
+
+/// Paths of links that stay on the target. Link rules name an extension.
+pub fn Board.observe_links(mut b: Board, paths: Vec<str>) {
+    let files = [vein.text.before(p, "?").lower() for p in paths]
+    b.apply({ r => r.kind == .Link }, { r => Hit { hit: files.any({ f => f.ends_with(r.pattern) }) } })
+}
+
+/// A page known to be an error page: headers count, and error rules apply to its body.
+pub fn Board.observe_error(mut b: Board, p: Page) {
+    b.apply({ r => r.kind is .Header | .Cookie | .Error }, { r => p.check(r) })
+    b.consult(p.input(false))
+}
+
+pub fn Board.observe_favicon(mut b: Board, hash: str) {
+    b.apply({ r => r.kind == .Favicon }, { r => Hit { hit: r.arg == hash } })
+}
+
+pub fn Board.observe_cert(mut b: Board, cert: Vec<str>) {
+    let text = std.text.join(cert, "\n").lower()
+    b.apply({ r => r.kind == .Cert }, { r => match_pattern(text, r.pattern) })
+}
+
+/// A probe counts only when the same pattern is absent from the not-found page.
+pub fn Board.observe_probe(mut b: Board, p: Page, missing: str) {
+    b.apply({ r => r.kind == .Probe && r.arg == p.path }, { r =>
+        let hit = p.check(r)
+        if hit.hit && match_pattern(missing, r.pattern).hit { Hit { hit: false } } else { hit }
+    })
+}
+
+/// Paths the probe rules ask for, each once.
+pub fn Board.probe_paths(b: Board) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in b.signatures {
+        for r in s.rules {
+            if r.kind == .Probe { vein.text.push_unique(mut out, r.arg) }
+        }
+    }
+    out
+}
+
+/// Detected technologies plus what they imply, most certain first.
+pub fn Board.verdict(b: Board) -> Vec<Tech> {
+    let out: Vec<Tech> = []
+    b.found.for_each { _, t => if t.confidence >= THRESHOLD { out.push(t.clone()) } }
+    let i: u64 = 0
+    while i < out.len() {
+        let from = out[i].clone()
+        i += 1
+        let .Some(at) = b.signatures.find_index({ s => s.id == from.id }) else { continue }
+        for i in b.signatures[at].implies {
+            let (id, confidence) = (i.id.clone(), from.confidence * i.confidence / 100)
+            if confidence < THRESHOLD || out.any({ t => t.id == id }) { continue }
+            let .Some(s) = b.signatures.find_index({ s => s.id == id }) else { continue }
+            let known = b.signatures[s].clone()
+            out.push(Tech { id: known.id, name: known.name, category: known.category, confidence, evidence: ["implied by ${from.name}"] })
+        }
+    }
+    out.sort_by { a, c => if c.confidence == a.confidence { a.id.cmp(c.id) } else { c.confidence.cmp(a.confidence) } }
+    out
+}
+
+pub fn Tech.label(t: Tech) -> str { if t.version.is_empty() { t.name.clone() } else { "${t.name}:${t.version}" } }

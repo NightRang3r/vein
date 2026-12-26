@@ -1,0 +1,49 @@
+namespace vein.target
+
+test "parse fills in base and drops default ports" {
+    let t = parse("HTTPS://Example.com:443/app?x=1")?
+    assert t.root() == "https://example.com/app/"
+    let bare = parse("example.com:8080")?
+    assert bare.scheme == ""
+    assert bare.host == "example.com:8080"
+    assert bare.hostname() == "example.com"
+}
+
+test "parse refuses what isn't a web target" {
+    for bad in ["", "ftp://a", "http://", "http://a b/", "http://user:pw@host/"] {
+        let refused = (try parse(bad)).is_err()
+        assert refused
+    }
+}
+
+test "resolve keeps links on the origin" {
+    let t = parse("https://a.com/app/")?
+    assert t.resolve("/app/x.html", "../img/l.png") == .Some("/img/l.png")
+    assert t.resolve("/app/", "main.js?v=2#z") == .Some("/app/main.js")
+    assert t.resolve("/app/", "https://A.com/z") == .Some("/z")
+    assert t.resolve("/app/", "//cdn.com/z") == .None
+    assert t.resolve("/app/", "mailto:x@y.z") == .None
+    assert t.resolve("/app/", "javascript:void(0)") == .None
+    assert t.resolve("/app/", "/a b") == .None
+    assert t.resolve("/", "/a/./b/../c/") == .Some("/a/c/")
+}
+
+test "redirects name an origin and a path" {
+    let t = parse("http://a.com/app/")?
+    let up = t.redirect("/app/", "https://A.com:443/app/?x=1") ?? Hop { target: t.clone(), path: "" }
+    assert up.target.root() == "https://a.com/app/" && up.path == "/app/" && up.target.same_site(t)
+    let www = t.redirect("/", "//www.a.com") ?? Hop { target: t.clone(), path: "" }
+    assert www.target.origin() == "http://www.a.com" && www.path == "/" && www.target.same_site(t)
+    let near = t.redirect("/app/", "login?next=https://b.com/") ?? Hop { target: t.clone(), path: "" }
+    assert near.target.origin() == "http://a.com" && near.path == "/app/login"
+    assert !t.same_site(parse("http://a.com:8080")?) && !t.same_site(parse("http://www.a.com.evil.com")?)
+    for bad in ["", "ftp://a.com/", "https://user@a.com/", "http://", "javascript:x"] { assert t.redirect("/", bad) is .None }
+}
+
+test "excluded paths cover what is below them, however it is written" {
+    let x = Excluded.parse(["/admin/delete", "logout", "^/files/.*\\.pdf$"])?
+    for p in ["/admin/delete", "/Admin/Delete/7", "/admin/delete.php", "/admin/%64elete", "/x/../admin/delete?id=1", "/a/LogOut", "/files/a/b.pdf"] { assert x.covers(p) }
+    for p in ["/admin", "/admin/deleted", "/files/a.txt", "/"] { assert !x.covers(p) }
+    assert !Excluded {}.covers("/admin")
+    assert (try Excluded.parse(["("])).is_err()
+}

@@ -1,0 +1,86 @@
+/// Noticing that a target stopped answering normally, as firewalls do in the middle of a scan.
+///
+/// A block looks like a row of equal, unusual answers. So does a protected directory, which is why
+/// two control requests decide: the front page and a made-up name, compared with how they answered
+/// at the start. Unusual answers are held back until later ones look normal, so block pages are
+/// never taken for findings and the paths they swallowed are asked for again.
+namespace vein.scan
+
+/// Equal unusual answers in a row that call for a check.
+const STREAK: u64 = 30
+const MAX_STREAK: u64 = 240
+
+/// How long to leave a blocking target alone, in seconds, before each new try.
+const PAUSES: [u64; 4] = [10, 30, 60, 120]
+
+/// Normal answers after which earlier blocks are forgotten.
+const FORGIVEN: u64 = 2000
+
+@derive(Copy, Eq)
+enum Phase { Normal, Checking, Paused }
+
+@derive(Copy, Eq)
+enum Control { None, Front, Missing }
+
+struct Held { job: Job, reply: vein.http.Response, tag: u64 }
+
+struct Watch {
+    started: bool = false
+    phase: Phase = .Normal
+    /// Statuses of the control requests at the start, 0 when unknown.
+    front: u64 = 0
+    missing: u64 = 0
+    /// Control requests still to be answered, and what was wrong with the answers so far.
+    waiting: u64 = 0
+    wrong: str = ""
+    streak: u64 = 0
+    last: u64 = 0
+    limit: u64 = STREAK
+    strikes: u64 = 0
+    /// Requests per second after the last block.
+    rate: u64 = 0
+    normal: u64 = 0
+    /// Highest tag that got a normal answer.
+    healthy: u64 = 0
+    held: Vec<Held> = []
+}
+
+fn blocky(status: u64) -> bool { status == 403 || status == 406 || status == 429 || status == 503 }
+
+fn Watch.unusual(w: Watch, r: vein.http.Response) -> bool { r.ok() && (blocky(r.status) || (w.missing != 0 && r.status != w.missing)) }
+
+/// Takes note of an answer. True when the row of equal unusual ones got suspiciously long.
+fn Watch.note(mut w: Watch, tag: u64, r: vein.http.Response) -> bool {
+    if !w.unusual(r) {
+        if !r.ok() { return false }
+        w.streak = 0
+        w.last = r.status
+        w.healthy = std.num.max(w.healthy, tag)
+        w.normal += 1
+        if w.normal >= FORGIVEN { w.strikes = 0 }
+        return false
+    }
+    w.streak = if r.status == w.last { w.streak + 1 } else { 1 }
+    w.last = r.status
+    // 429 is unambiguous, and the transport has already retried it.
+    w.streak >= if r.status == 429 { 8 } else { w.limit }
+}
+
+/// What is wrong with a control answer, empty when nothing is.
+fn Watch.problem(w: Watch, c: Control, r: vein.http.Response) -> str {
+    let before = if c == .Front { w.front } else { w.missing }
+    if before == 0 || r.status == before && r.ok() { return "" }
+    if !r.ok() { return r.error.clone() }
+    if c == .Front && r.status < 400 { return "" }
+    if c == .Missing && blocky(before) && r.status == 404 { return "" }
+    "status ${r.status}"
+}
+
+/// Held answers that a normal answer to a clearly later request has vouched for.
+fn Watch.release(mut w: Watch, slack: u64) -> Vec<Held> {
+    let out: Vec<Held> = []
+    while !w.held.is_empty() && w.held[0].tag + slack < w.healthy {
+        if (try w.held.remove(0)) is .Ok(h) { out.push(h) }
+    }
+    out
+}

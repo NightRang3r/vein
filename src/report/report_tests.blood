@@ -1,0 +1,17 @@
+namespace vein.report
+
+test "csv cells are quoted and defused" {
+    assert csv_cell("a,b") == "\"a,b\""
+    assert csv_cell("say \"hi\"") == "\"say \"\"hi\"\"\""
+    assert csv_cell("=1+1") == "'=1+1"
+}
+
+test "a finding reads like httpx" {
+    let f = vein.scan.Finding { url: "https://a.com/x", path: "/x", status: 301, length: 5, words: 1, lines: 1, content_type: "", title: "T\u{1b}[31m", location: "/x/", source: "common", elapsed_ms: 1 }
+    assert line(f, { _, t => t.clone() }) == "https://a.com/x [301] [5] [T [31m] [/x/] [common]"
+}
+
+test "stats line" {
+    let p = vein.scan.Progress { done: 5, total: 20, found: 1, requests: 130 }
+    assert stats_line("a.com", p, 65) == "[0:01:05] | Host: a.com | RPS: 2 | Matched: 1 | Errors: 0 | Requests: 130 | Words: 5/20 (25%)"
+}

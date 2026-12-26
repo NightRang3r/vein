@@ -1,0 +1,53 @@
+/// The user's matchers and filters.
+namespace vein.scan
+
+pub const DEFAULT_CODES: str = "200-299,301,302,307,308,401,403,405,500"
+
+@derive(Copy)
+pub struct Range { pub low: u64, pub high: u64 }
+
+pub struct BadRange { pub text: str }
+
+/// `200,300-399`, or `all`.
+pub fn ranges(text: str) -> Vec<Range> fails { BadRange } {
+    let out: Vec<Range> = []
+    for item in vein.text.items(text) {
+        if item == "all" {
+            out.push(Range { low: 0, high: 18_446_744_073_709_551_615 })
+            continue
+        }
+        let first = vein.text.before(item, "-")
+        let last = if item.contains("-") { vein.text.after(item, "-") } else { first.clone() }
+        let low: Option<u64> = try std.num.parse_u64(first)
+        let high: Option<u64> = try std.num.parse_u64(last)
+        let .Some(a) = low else { fail BadRange { text: item.clone() } }
+        let .Some(b) = high else { fail BadRange { text: item.clone() } }
+        if a > b { fail BadRange { text: item.clone() } }
+        out.push(Range { low: a, high: b })
+    }
+    out
+}
+
+pub fn within(all: Vec<Range>, n: u64) -> bool { all.any({ r => n >= r.low && n <= r.high }) }
+
+pub struct Rules {
+    pub codes: Vec<Range>
+    pub lengths: Vec<Range> = []
+    pub words: Vec<Range> = []
+    pub text: str = ""
+    pub not_codes: Vec<Range> = []
+    pub not_lengths: Vec<Range> = []
+    pub not_words: Vec<Range> = []
+    pub not_text: str = ""
+}
+
+/// Whether the status alone makes a response worth looking at.
+pub fn Rules.candidate(r: Rules, status: u64) -> bool { within(r.codes, status) && !within(r.not_codes, status) }
+
+pub fn Rules.shows(r: Rules, f: Finding, body: str) -> bool {
+    if !r.candidate(f.status) || within(r.not_lengths, f.length) || within(r.not_words, f.words) { return false }
+    if !r.not_text.is_empty() && body.contains(r.not_text) { return false }
+    if !r.lengths.is_empty() && !within(r.lengths, f.length) { return false }
+    if !r.words.is_empty() && !within(r.words, f.words) { return false }
+    r.text.is_empty() || body.contains(r.text)
+}

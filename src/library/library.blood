@@ -1,0 +1,187 @@
+/// Downloaded wordlists (SecLists) and signatures (Wappalyzer), installed on the first run and kept
+/// current like nuclei keeps its templates.
+namespace vein.library
+
+const SECLISTS: str = "danielmiessler/SecLists"
+const WAPPALYZER: str = "projectdiscovery/wappalyzergo"
+const WAPPALYZER_FILE: str = "fingerprints_data.json"
+const CONTENT: str = "Discovery/Web-Content"
+const DAY: u64 = 86_400
+
+pub struct Failed { pub why: str }
+
+priv fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+
+pub fn seclists_dir(dir: str) -> str { "$dir/SecLists" }
+
+pub fn list_path(dir: str, file: str) -> str { "$dir/SecLists/$CONTENT/$file" }
+
+pub fn wappalyzer_path(dir: str) -> str { "$dir/wappalyzer/$WAPPALYZER_FILE" }
+
+/// Release checks come before every scan, so they give up sooner than downloads do.
+priv fn api(url: str, method: str) -> vein.http.Request {
+    vein.http.Request { url: url.clone(), method: method.clone(), headers: ["accept: */*"], lane: .Api, want_raw: true, timeout_ms: if method == "HEAD" { 8_000 } else { 120_000 } }
+}
+
+/// The newest release's tag. The web page's redirect says it without using up the API's hourly limit.
+priv fn latest(repo: str) -> str needs { vein.http.Http } fails { Failed } {
+    let r = vein.http.fetch(api("https://github.com/$repo/releases/latest", "HEAD"))
+    if !r.ok() { fail failed("github.com: ${r.error}") }
+    let tag = vein.text.after(r.header("location"), "/releases/tag/")
+    if tag.contains("/") || !safe_path(tag) { fail failed("github.com did not name a release of $repo") }
+    tag
+}
+
+priv fn tree_file(entry: std.json.Cursor) -> File fails { std.json.Bad } {
+    File { sha: entry.str_or("sha", "")?, size: entry.u64_or("size", 0)?, path: entry.str_or("path", "")? }
+}
+
+priv fn tree_files(body: str) -> Vec<File> fails { std.json.Bad } {
+    let out: Vec<File> = []
+    let list = std.json.Cursor.new(std.bytes.of_str(body)).field("tree")?
+    while list.next_elem()? is .Some(x) {
+        let f = tree_file(x)?
+        if x.str_or("type", "")? == "blob" && safe_path(f.path) { out.push(f) }
+    }
+    out
+}
+
+/// Every file below `sub` in a release, with its hash.
+priv fn tree(repo: str, tag: str, sub: str) -> Vec<File> needs { vein.http.Http } fails { Failed } {
+    let spec = if sub.is_empty() { tag.clone() } else { "$tag:$sub?recursive=1" }
+    let r = vein.http.fetch(api("https://api.github.com/repos/$repo/git/trees/$spec", "GET"))
+    if !r.ok() { fail failed("api.github.com: ${r.error}") }
+    if r.status != 200 { fail failed("api.github.com answered ${r.status} for $repo") }
+    let files = tree_files(r.body) ?? []
+    if files.is_empty() { fail failed("api.github.com listed no files for $repo") }
+    files
+}
+
+/// Git hashes a file as `blob <size>\0<content>`.
+pub fn blob_sha(content: [u8]) -> str {
+    let data = std.bytes.Bytes.new()
+    data.push_str("blob ${content.len()}")
+    data.push_byte(0)
+    data.push_bytes(content)
+    let digest = std.crypto.sha1(data)
+    std.enc.hex_str(digest)
+}
+
+priv fn raw_url(repo: str, tag: str, path: str) -> str { "https://raw.githubusercontent.com/$repo/$tag/$path" }
+
+priv fn save(path: str, content: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.write_atomic(path, content)?
+}
+
+/// Whether `path` already holds exactly this version of a file.
+priv fn current(path: str, f: File) -> bool needs { std.sys.Fs } {
+    let have: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(bytes) = have else { return false }
+    bytes.len() == f.size && blob_sha(bytes) == f.sha
+}
+
+struct Want { url: str, path: str, file: File }
+
+/// Downloads what isn't there yet, checks each file against the release and answers how many came.
+priv fn download(wants: Vec<Want>) -> u64 needs { vein.http.Http, std.sys.Fs } fails { Failed } {
+    let missing: Vec<Want> = []
+    for w in wants {
+        if !current(w.path, w.file) { missing.push(w.clone()) }
+    }
+    for i in 0..missing.len() { vein.http.Http.submit(vein.http.Request { tag: i, ..api(missing[i].url, "GET") }) }
+    let done: u64 = 0
+    let wrong = ""
+    while vein.http.Http.poll() is .Some(r) {
+        if r.tag >= missing.len() { continue }
+        let w = missing[r.tag].clone()
+        if !r.ok() || r.status != 200 {
+            wrong = "${w.file.path}: ${if r.ok() { "status ${r.status}" } else { r.error }}"
+        } else if blob_sha(r.raw) != w.file.sha {
+            wrong = "${w.file.path}: content doesn't match the release"
+        } else {
+            let saved: Option<()> = try save(w.path, r.raw)
+            if saved.is_some() { done += 1 } else { wrong = "could not write ${w.path}" }
+        }
+    }
+    if !wrong.is_empty() { fail failed(wrong) }
+    done
+}
+
+pub fn read(dir: str) -> Manifest needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$dir/manifest")
+    Manifest.parse(text ?? "")
+}
+
+priv fn write(dir: str, m: Manifest) needs { std.sys.Fs } fails { Failed } {
+    let saved: Option<()> = try save("$dir/manifest", std.bytes.of_str(m.render()))
+    if saved.is_none() { fail failed("could not write $dir/manifest") }
+}
+
+priv fn update_seclists(dir: str, tag: str, wanted: Vec<str>, mut m: Manifest) -> u64 needs { vein.http.Http, std.sys.Fs } fails { Failed } {
+    let files = tree(SECLISTS, tag, CONTENT)?
+    let wants: Vec<Want> = []
+    for f in files {
+        // Files fetched on demand earlier are kept current too.
+        let have = std.sys.Fs.exists(list_path(dir, f.path)) ?? false
+        if wanted.contains(f.path) || have { wants.push(Want { url: raw_url(SECLISTS, tag, "$CONTENT/${f.path}"), path: list_path(dir, f.path), file: f.clone() }) }
+    }
+    let count = download(wants)?
+    m.files = files
+    m.seclists = tag.clone()
+    count
+}
+
+priv fn update_wappalyzer(dir: str, tag: str, mut m: Manifest) needs { vein.http.Http, std.sys.Fs } fails { Failed } {
+    for f in tree(WAPPALYZER, tag, "")? {
+        if f.path != WAPPALYZER_FILE { continue }
+        let _ = download([Want { url: raw_url(WAPPALYZER, tag, f.path), path: wappalyzer_path(dir), file: f.clone() }])?
+        m.wappalyzer = tag.clone()
+        return
+    }
+    fail failed("$WAPPALYZER $tag has no $WAPPALYZER_FILE")
+}
+
+/// Installs or updates everything. `wanted` are the SecLists files vein knows how to choose.
+priv fn refresh(dir: str, wanted: Vec<str>, now: u64, mut m: Manifest) needs { vein.http.Http, vein.console.Console, std.sys.Fs } fails { Failed } {
+    let lists = latest(SECLISTS)?
+    let signatures = latest(WAPPALYZER)?
+    if m.wappalyzer != signatures {
+        let old = m.wappalyzer.clone()
+        update_wappalyzer(dir, signatures, mut m)?
+        vein.console.info(if old.is_empty() { "Installed Wappalyzer signatures $signatures" } else { "Updated Wappalyzer signatures $old to $signatures" })
+        write(dir, m)?
+    }
+    if m.seclists != lists || wanted.any({ w => m.find(w).is_some() && !(std.sys.Fs.exists(list_path(dir, w)) ?? true) }) {
+        let old = m.seclists.clone()
+        let count = update_seclists(dir, lists, wanted, mut m)?
+        vein.console.info(if old.is_empty() { "Installed $count SecLists $lists wordlists at ${seclists_dir(dir)}" } else { "Updated SecLists $old to $lists, $count wordlists changed" })
+    }
+    m.checked = now
+    write(dir, m)?
+}
+
+/// Called before every scan. Without a network the installed files, or the built-in lists, still do.
+pub fn ensure(dir: str, wanted: Vec<str>, now: u64, forced: bool) needs { vein.http.Http, vein.console.Console, std.sys.Fs } {
+    let m = read(dir)
+    let fresh = m.seclists.is_empty() || m.wappalyzer.is_empty()
+    if !fresh && !forced && now < m.checked + DAY && now >= m.checked { return }
+    if fresh { vein.console.info("Wordlists and signatures are not installed, installing...") }
+    match try refresh(dir, wanted, now, mut m) {
+        .Ok(_) => { if forced && !fresh { vein.console.info("Wordlists (SecLists ${m.seclists}) and signatures (Wappalyzer ${m.wappalyzer}) are up to date") } }
+        .Err(e) => {
+            vein.console.warn("Could not ${if fresh { "install" } else { "update" }} wordlists and signatures: ${e.why}")
+            if fresh { return }
+            // What's installed keeps working, so the next try can wait an hour.
+            m.checked = if now > DAY { now + 3600 - DAY } else { 0 }
+            let _: Option<()> = try write(dir, m)
+        }
+    }
+}
+
+/// Fetches one list the release has but that isn't installed, for `-w seclists/<path>`.
+pub fn fetch_list(dir: str, file: str) needs { vein.http.Http, std.sys.Fs } fails { Failed } {
+    let m = read(dir)
+    let .Some(f) = m.find(file) else { fail failed("SecLists has no $file, see -wordlist-list") }
+    let _ = download([Want { url: raw_url(SECLISTS, m.seclists, "$CONTENT/$file"), path: list_path(dir, file), file: f }])?
+}

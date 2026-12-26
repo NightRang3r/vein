@@ -1,0 +1,252 @@
+/// A goflags-style command line: single-dash long flags, short aliases and grouped help.
+namespace vein.cli
+
+@derive(Copy, Eq)
+pub enum Kind { Switch, Text, Number, List }
+
+pub struct Flag {
+    pub short: str
+    pub long: str
+    pub kind: Kind
+    pub help: str
+    pub default: str = ""
+}
+
+pub struct Group {
+    pub title: str
+    pub flags: Vec<Flag>
+}
+
+pub enum ParseError {
+    Undefined { flag: str }
+    MissingValue { flag: str }
+    BadNumber { flag: str, value: str }
+    Stray { text: str }
+}
+
+pub fn ParseError.message(e: ParseError) -> str {
+    match e {
+        .Undefined { flag } => "flag provided but not defined: -$flag",
+        .MissingValue { flag } => "flag needs an argument: -$flag",
+        .BadNumber { flag, value } => "invalid value \"$value\" for flag -$flag: parse error",
+        .Stray { text } => "unexpected argument \"$text\", targets go after -u or -l",
+    }
+}
+
+/// Values by long flag name, in the order given.
+pub struct Values { pub given: Map<str, Vec<str>> }
+
+priv fn flag(short: str, long: str, kind: Kind, help: str) -> Flag {
+    Flag { short: short.clone(), long: long.clone(), kind, help: help.clone() }
+}
+
+priv fn number(short: str, long: str, help: str, default: str) -> Flag {
+    Flag { short: short.clone(), long: long.clone(), kind: .Number, help: help.clone(), default: default.clone() }
+}
+
+pub fn groups() -> Vec<Group> {
+    [
+        Group { title: "TARGET", flags: [
+            flag("u", "target", .List, "target URLs/hosts to scan"),
+            flag("l", "list", .Text, "path to file containing a list of target URLs/hosts to scan (one per line)"),
+            flag("ep", "exclude-path", .List, "paths to never request, with everything below them, or regexes (-ep /admin/delete,logout)"),
+            flag("resume", "resume", .Text, "continue a stopped scan from the file it saved, together with the flags it had"),
+        ] },
+        Group { title: "FINGERPRINT", flags: [
+            number("fpl", "fp-level", "fingerprint depth: 1 passive, 2 active probes, 3 behaviour and javascript", "3"),
+            flag("fpo", "fp-only", .Switch, "print the fingerprint and skip content discovery"),
+            flag("nfp", "no-fingerprint", .Switch, "skip fingerprinting and use generic wordlists"),
+            flag("t", "tech", .List, "technologies to assume in addition to detected ones (comma-separated)"),
+            flag("sig", "signatures", .List, "extra signature files to load (comma-separated)"),
+            flag("tl", "tech-list", .Switch, "list all technologies vein can fingerprint"),
+        ] },
+        Group { title: "WORDLIST", flags: [
+            flag("w", "wordlist", .List, "wordlist files or built-in names to use instead of automatic selection, next to paths the target mentions (comma-separated)"),
+            flag("aw", "append-wordlist", .List, "wordlist files or built-in names to add to automatic selection (comma-separated)"),
+            flag("ew", "exclude-wordlist", .List, "wordlists to never select, 'seclists' for all downloaded ones (comma-separated)"),
+            flag("e", "extensions", .List, "extensions to try instead of the ones fingerprinting suggests (comma-separated)"),
+            flag("sl", "seclists", .Text, "path to a SecLists checkout to use instead of the downloaded wordlists"),
+            number("mw", "max-words", "maximum number of paths to request per directory, best matches first (0 = all)", "0"),
+            flag("nm", "no-mutations", .Switch, "disable names derived from the target and backup variants of findings"),
+            flag("wo", "words-only", .Switch, "print the generated wordlist and skip content discovery"),
+            flag("wl", "wordlist-list", .Switch, "list all built-in and SecLists wordlists"),
+        ] },
+        Group { title: "AI", flags: [
+            flag("ai", "ai", .Switch, "generate extra paths for the fingerprinted target using an ai provider"),
+            flag("aip", "ai-provider", .Text, "ai provider to use (anthropic, openai, deepseek, kimi, zai) (default first one with a key)"),
+            flag("aim", "ai-model", .Text, "ai model to use (default depends on the provider)"),
+            flag("aiu", "ai-url", .Text, "base url of an openai-compatible api to use with the selected provider"),
+            number("aic", "ai-count", "number of paths to ask for in every round", "150"),
+            number("air", "ai-rounds", "number of rounds, later ones learn from what was found", "2"),
+            flag("auth", "auth", .Text, "save an api key for the given ai provider (prompts for the key)"),
+            flag("ail", "ai-list", .Switch, "list ai providers and whether a key is configured"),
+        ] },
+        Group { title: "MATCHERS", flags: [
+            flag("mc", "match-code", .Text, "match response with specified status code (-mc 200,300-399) (default 200-299,301,302,307,308,401,403,405,500)"),
+            flag("ml", "match-length", .Text, "match response with specified content length (-ml 100,102-200)"),
+            flag("mwc", "match-word-count", .Text, "match response with specified word count (-mwc 43,55)"),
+            flag("ms", "match-string", .Text, "match response containing specified string (-ms admin)"),
+        ] },
+        Group { title: "FILTERS", flags: [
+            flag("fc", "filter-code", .Text, "filter response with specified status code (-fc 403,401)"),
+            flag("fl", "filter-length", .Text, "filter response with specified content length (-fl 23,33)"),
+            flag("fwc", "filter-word-count", .Text, "filter response with specified word count (-fwc 423,532)"),
+            flag("fs", "filter-string", .Text, "filter response containing specified string (-fs denied)"),
+            flag("nac", "no-auto-calibration", .Switch, "disable automatic filtering of wildcard and soft-404 responses"),
+        ] },
+        Group { title: "DISCOVERY", flags: [
+            flag("r", "recursive", .Switch, "scan discovered directories as well"),
+            number("d", "depth", "maximum directory depth for recursive discovery", "2"),
+            flag("na", "no-adaptive", .Switch, "disable following links, and adding words and wordlists from what is found on the way"),
+        ] },
+        Group { title: "OUTPUT", flags: [
+            flag("o", "output", .Text, "output file to write found paths"),
+            flag("j", "jsonl", .Switch, "write output in JSONL(ines) format"),
+            flag("csv", "csv", .Switch, "write output in CSV format"),
+            flag("silent", "silent", .Switch, "display findings only"),
+            flag("nc", "no-color", .Switch, "disable output content coloring (ANSI escape codes)"),
+        ] },
+        Group { title: "CONFIGURATIONS", flags: [
+            flag("config", "config", .Text, "path to the vein configuration file"),
+            flag("H", "header", .List, "custom header/cookie to include in all http requests in header:value format"),
+            flag("ua", "user-agent", .Text, "user agent to send (default random browser)"),
+            flag("p", "proxy", .Text, "http/socks5 proxy to use (http://127.0.0.1:8080)"),
+            flag("fr", "follow-redirects", .Switch, "scan the host a target redirects to, whichever it is (default same host and www only)"),
+        ] },
+        Group { title: "RATE-LIMIT", flags: [
+            number("rl", "rate-limit", "maximum number of requests to send per second (0 = unlimited)", "150"),
+            number("c", "concurrency", "maximum number of requests in flight", "40"),
+        ] },
+        Group { title: "OPTIMIZATIONS", flags: [
+            flag("mt", "max-time", .Text, "stop after this long and save the progress (-mt 30m)"),
+            number("timeout", "timeout", "time to wait in seconds before timeout", "10"),
+            number("retries", "retries", "number of times to retry a failed request", "1"),
+            number("mhe", "max-host-error", "consecutive errors for a host before skipping it", "30"),
+            number("rsr", "response-size-read", "maximum response size to read in bytes", "1048576"),
+        ] },
+        Group { title: "UPDATE", flags: [
+            flag("uw", "update-wordlists", .Switch, "update wordlists (seclists) and signatures (wappalyzer) to the latest release"),
+            flag("ud", "update-directory", .Text, "directory to keep downloaded wordlists and signatures in (default ~/.config/vein/library)"),
+            flag("duc", "disable-update-check", .Switch, "disable automatic wordlist and signature downloads and update check"),
+        ] },
+        Group { title: "DEBUG", flags: [
+            flag("v", "verbose", .Switch, "show verbose output"),
+            flag("debug", "debug", .Switch, "show all sent requests"),
+            flag("stats", "stats", .Switch, "display statistics about the running scan"),
+            number("si", "stats-interval", "number of seconds to wait between showing a statistics update", "5"),
+            flag("version", "version", .Switch, "show vein version"),
+            flag("h", "help", .Switch, "show this help"),
+        ] },
+    ]
+}
+
+priv fn find_flag(all: Vec<Group>, name: str) -> Option<Flag> {
+    for g in all {
+        for f in g.flags {
+            if f.short == name || f.long == name { return .Some(f.clone()) }
+        }
+    }
+    .None
+}
+
+/// Checks and stores one value under the flag's long name. Lists keep every occurrence.
+pub fn Values.put(mut v: Values, f: Flag, value: str) fails { ParseError } {
+    let parsed: Option<u64> = try std.num.parse_u64(value)
+    if f.kind == .Number && parsed.is_none() {
+        fail .BadNumber { flag: f.long.clone(), value: value.clone() }
+    }
+    let kept: Vec<str> = if f.kind == .List { v.given.get(f.long) ?? [] } else { [] }
+    if f.kind == .List { for item in vein.text.items(value) { kept.push(item.clone()) } } else { kept.push(value.clone()) }
+    v.given.insert(f.long.clone(), kept)
+}
+
+pub fn parse(args: Vec<str>) -> Values fails { ParseError } {
+    let all = groups()
+    let out = Values { given: Map.new() }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { fail .Stray { text: arg } }
+        let name = vein.text.before(vein.text.tail(arg, if arg.starts_with("--") { 2 } else { 1 }), "=")
+        let .Some(f) = find_flag(all, name) else { fail .Undefined { flag: name } }
+        if f.kind == .Switch {
+            out.put(f, if arg.contains("=") { vein.text.after(arg, "=") } else { "true" })?
+        } else if arg.contains("=") {
+            out.put(f, vein.text.after(arg, "="))?
+        } else {
+            if i >= args.len() { fail .MissingValue { flag: name } }
+            // Headers hold commas, so they stay whole.
+            if f.long == "header" {
+                let kept = out.given.get("header") ?? []
+                kept.push(args[i].clone())
+                out.given.insert("header", kept)
+            } else {
+                out.put(f, args[i])?
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// Adds `name: value` pairs from a configuration file. The command line wins.
+pub fn Values.merge_config(mut v: Values, pairs: Vec<(str, str)>) fails { ParseError } {
+    let all = groups()
+    let seen = v.given.keys()
+    for pair in pairs {
+        let (name, value) = pair.clone()
+        let .Some(f) = find_flag(all, name) else { fail .Undefined { flag: name } }
+        if seen.contains(f.long) { continue }
+        if f.long == "header" {
+            let kept = v.given.get("header") ?? []
+            kept.push(value)
+            v.given.insert("header", kept)
+        } else {
+            v.put(f, value)?
+        }
+    }
+}
+
+pub fn Values.list(v: Values, name: str) -> Vec<str> { v.given.get(name) ?? [] }
+
+pub fn Values.text(v: Values, name: str) -> str {
+    let all = v.list(name)
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}
+
+pub fn Values.on(v: Values, name: str) -> bool { v.text(name) == "true" }
+
+/// The given number, or the flag's own default.
+pub fn Values.number(v: Values, name: str) -> u64 {
+    let text = v.text(name)
+    if !text.is_empty() { return std.num.parse_u64(text) ?? 0 }
+    let .Some(f) = find_flag(groups(), name) else { return 0 }
+    std.num.parse_u64(f.default) ?? 0
+}
+
+priv fn names_of(f: Flag) -> str {
+    let kind = match f.kind {
+        .Switch => "",
+        .Text => " string",
+        .Number => " int",
+        .List => " string[]",
+    }
+    if f.short == f.long { "-${f.long}$kind" } else { "-${f.short}, -${f.long}$kind" }
+}
+
+pub fn usage() -> str {
+    let out = "Vein is a context-aware content discovery tool that fingerprints a target\nand picks the wordlists that match it.\n\nUsage:\n  vein [flags]\n\nFlags:\n"
+    for g in groups() {
+        out.push("${g.title}:\n")
+        let width: u64 = 0
+        for f in g.flags { width = std.num.max(width, names_of(f).len()) }
+        for f in g.flags {
+            let names = names_of(f)
+            let default = if f.default.is_empty() { "" } else { " (default ${f.default})" }
+            out.push("   $names${std.text.repeat(" ", width - names.len() + 2)}${f.help}$default\n")
+        }
+        out.push("\n")
+    }
+    out
+}

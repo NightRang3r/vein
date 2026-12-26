@@ -1,0 +1,11 @@
+/// The composition root: real system services in, everything else in `vein.app`.
+namespace vein
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Signals.Live,
+        vein.http.Curl, vein.http.Mem
+    } {
+        vein.app.run(std.os.args())
+    }
+}

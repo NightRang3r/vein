@@ -1,0 +1,61 @@
+/// Global variables a page's own scripts assign, read from their source.
+///
+/// Wappalyzer asks a browser which globals exist after a page ran. Without one, assignments such as
+/// `window.Shopify = {}` or `Shopify.shop = "x"` say the same for whatever the page sets inline.
+namespace vein.wappalyzer
+
+priv fn word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '$' }
+
+priv fn string_end(code: str, from: u64, quote: u8) -> u64 {
+    let i = from
+    while i < code.len() && code.byte(i) != quote && (quote == '`' || code.byte(i) != '\n') { i += if code.byte(i) == '\\' { 2 } else { 1 } }
+    std.num.min(i, code.len())
+}
+
+/// Maps `a.b.c` to the string or number assigned to it, empty for other values.
+pub fn globals(code: str, mut out: Map<str, str>) {
+    let i: u64 = 0
+    while i < code.len() && out.len() < 5000 {
+        let b = code.byte(i)
+        if b == '"' || b == '\'' || b == '`' {
+            i = string_end(code, i + 1, b) + 1
+            continue
+        }
+        if b == '/' && i + 1 < code.len() && (code.byte(i + 1) == '/' || code.byte(i + 1) == '*') {
+            let close = if code.byte(i + 1) == '/' { "\n" } else { "*/" }
+            i = (code.find_from(close, i + 2) ?? code.len()) + close.len()
+            continue
+        }
+        if !word_byte(b) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < code.len() && (word_byte(code.byte(i)) || (code.byte(i) == '.' && i + 1 < code.len() && word_byte(code.byte(i + 1)))) { i += 1 }
+        let name = vein.text.slice(code, start, i)
+        let member = start > 0 && (code.byte(start - 1) == '.' || code.byte(start - 1) >= 128)
+        // window["name"] = ..
+        if (name == "window" || name == "self") && i + 2 < code.len() && code.byte(i) == '[' && (code.byte(i + 1) == '"' || code.byte(i + 1) == '\'') {
+            let end = string_end(code, i + 2, code.byte(i + 1))
+            name = vein.text.slice(code, i + 2, end)
+            i = std.num.min(end + 2, code.len())
+        }
+        let eq = code.skip_bytes(i, { c => std.text.is_ascii_space(c) })
+        if member || eq + 1 >= code.len() || code.byte(eq) != '=' || code.byte(eq + 1) == '=' || code.byte(eq + 1) == '>' { continue }
+        for prefix in ["window.", "self.", "globalThis.", "top."] {
+            if name.starts_with(prefix) { name = vein.text.tail(name, prefix.len()) }
+        }
+        i = code.skip_bytes(eq + 1, { c => std.text.is_ascii_space(c) })
+        let value = ""
+        if i < code.len() {
+            let q = code.byte(i)
+            if q == '"' || q == '\'' {
+                value = vein.text.slice(code, i + 1, string_end(code, i + 1, q))
+            } else if std.text.is_ascii_digit(q) {
+                value = vein.text.slice(code, i, code.skip_bytes(i, { c => std.text.is_ascii_digit(c) || c == '.' }))
+            }
+        }
+        if value.len() > 200 { value = "" }
+        if !out.contains(name) || !value.is_empty() { out.insert(name, value) }
+    }
+}

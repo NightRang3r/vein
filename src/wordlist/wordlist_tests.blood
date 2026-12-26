@@ -1,0 +1,96 @@
+namespace vein.wordlist
+
+priv fn tech(id: str, category: str) -> vein.fingerprint.Tech {
+    vein.fingerprint.Tech { id: id.clone(), name: id.clone(), category: category.clone(), confidence: 90 }
+}
+
+priv fn names(all: Vec<Source>) -> Vec<str> { [s.name.clone() for s in all] }
+
+test "built-in lists are clean request paths" {
+    for e in catalog() {
+        let words = split_builtin(e.text)
+        assert words.len() > 10
+        for w in words {
+            assert vein.target.is_path(w)
+            assert !w.starts_with("/") && !w.contains("#")
+        }
+    }
+}
+
+test "every tag names a known technology" {
+    let sigs = vein.fingerprint.parse_signatures(vein.fingerprint.BUILTIN)?
+    let ids = [s.id.clone() for s in sigs]
+    for e in catalog() {
+        for t in e.tags { assert ids.contains(t) }
+    }
+    for m in seclists_map() { assert !m.0.is_empty() && vein.library.safe_path(m.1) }
+}
+
+test "wordpress gets its lists and php, not java" {
+    provide { std.sys.MemFs } {
+        let p = vein.fingerprint.Profile { techs: [tech("wordpress", "cms"), tech("php", "language"), tech("nginx", "server")] }
+        let got = names(plan(vein.target.parse("https://acme.com")?, p, Options {})?)
+        assert got == ["wordpress", "nginx", "php", "exposures", "host", "common", "names.php", "backups"]
+    }
+}
+
+test "an unknown stack gets a broad plan" {
+    provide { std.sys.MemFs } {
+        let got = names(plan(vein.target.parse("http://10.0.0.1:81")?, vein.fingerprint.Profile {}, Options {})?)
+        assert got.contains("api") && got.contains("names.php") && got.contains("names.jsp")
+        assert !got.contains("host")
+    }
+}
+
+test "explicit lists replace the selection and take extensions" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/w.txt", "# c\nadmin\n/a b\nlogin.%EXT%\n")?
+        let got = plan(vein.target.parse("http://a.com")?, vein.fingerprint.Profile {}, Options { only: ["/w.txt"], extensions: [".php"] })?
+        assert got.len() == 1
+        assert got[0].words == ["admin", "admin.php", "/a%20b", "/a%20b.php", "login.php"]
+        assert join("/x/", "/a%20b", false) == "/x/a%20b"
+        let missing = try plan(vein.target.parse("http://a.com")?, vein.fingerprint.Profile {}, Options { only: ["/nope"] })
+        assert missing.is_err()
+    }
+}
+
+test "derived paths" {
+    let got = derive(["/static/js/app.js", "/api/v1/users", "/wp-content/plugins/foo/x.css"])
+    assert got.contains("/static/js/app.js.map") && got.contains("/static/js/") && got.contains("/static/")
+    assert got.contains("/api/v2/users") && got.contains("/wp-content/plugins/foo/readme.txt")
+    assert !got.contains("/")
+}
+
+test "host words" {
+    assert host_words("shop.acme.com", ["*.acme.com", "acme-staging.com"]) == ["shop", "acme", "acme-staging", "shop.acme.com"]
+}
+
+test "downloaded lists follow the profile, shortest first" {
+    provide { std.sys.MemFs } {
+        let root = "/lib/SecLists/Discovery/Web-Content"
+        for d in ["CMS", "Web-Servers"] { std.sys.Fs.make_dir_all("$root/$d")? }
+        std.sys.write_text("$root/common.txt", "a\nb\nc\n")?
+        std.sys.write_text("$root/CMS/wordpress.fuzz.txt", "wp-x\n")?
+        std.sys.write_text("$root/CMS/dotnetnuke.txt", "admin\\menus\\x.js\n")?
+        std.sys.write_text("$root/Web-Servers/IIS.txt", "iis\n")?
+        let t = vein.target.parse("http://a.com")?
+        let o = Options { seclists: "/lib/SecLists" }
+        let got = names(plan(t, vein.fingerprint.Profile { techs: [tech("wordpress", "cms")] }, o)?)
+        assert got[got.len() - 2] == "seclists/CMS/wordpress.fuzz.txt" && got[got.len() - 1] == "seclists/common.txt"
+        o.exclude = ["seclists"]
+        assert !names(plan(t, vein.fingerprint.Profile {}, o)?).any({ n => n.starts_with("seclists/") })
+        o.only = ["seclists/CMS/dotnetnuke.txt"]
+        assert plan(t, vein.fingerprint.Profile {}, o)?[0].words == ["admin/menus/x.js"]
+    }
+}
+
+test "named lists keep the paths the target mentions" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/my.txt", "one\n")?
+        let t = vein.target.parse("http://a.com")?
+        let p = vein.fingerprint.Profile { paths: ["/seen", "/x.png"], words: ["falconry"] }
+        assert names(plan(t, p, Options { only: ["/my.txt"] })?) == ["observed", "my.txt"]
+        assert names(plan(t, p, Options { only: ["/my.txt"], links: false })?) == ["my.txt"]
+        assert names(plan(t, p, Options {})?).contains("words")
+    }
+}

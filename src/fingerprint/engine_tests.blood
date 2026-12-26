@@ -1,0 +1,80 @@
+namespace vein.fingerprint
+
+priv fn html(status: u64, server: str, body: str) -> vein.http.Response {
+    vein.http.Response { status, body: body.clone(), headers: [
+        vein.http.Header { name: "server", value: server.clone() },
+        vein.http.Header { name: "content-type", value: "text/html" },
+    ] }
+}
+
+priv fn js(body: str) -> vein.http.Response {
+    vein.http.Response { status: 200, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: "application/javascript" }] }
+}
+
+test "wordpress site is recognized with version, stack and paths" {
+    let site = vein.http.Site { fallback: html(404, "nginx/1.25.3 (Ubuntu)", "<center>nginx/1.25.3</center>") }
+        .with("/", html(200, "nginx/1.25.3 (Ubuntu)", "<title>Shop</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><script src=\"/wp-content/app.js\"></script><a href=\"/store/\">s</a>"))
+        .with("/wp-login.php", html(200, "nginx", "<input id=\"user_login\">"))
+        .with("/wp-content/app.js", js("fetch('/wp-json/shop/v1/items')"))
+        .with("/robots.txt", js("Disallow: /private/\n"))
+        .with("*.php", html(404, "nginx/1.25.3 (Ubuntu)", "File not found."))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let b = Board.new(parse_signatures(BUILTIN)?)
+        let p = run(vein.target.parse("https://shop.test")?, mut b, 3)
+        let wp = p.techs.find_index({ t => t.id == "wordpress" })
+        assert wp is .Some(_)
+        assert p.techs[wp ?? 0].version == "6.4.2"
+        assert p.has("nginx") && p.has("php") && p.has("ubuntu") && !p.has("java") && !p.has("aspnet")
+        assert p.title == "Shop"
+        assert p.paths.contains("/wp-json/shop/v1/items")
+        assert p.paths.contains("/private/")
+        assert !p.case_insensitive
+    }
+}
+
+test "a wildcard site doesn't confirm probes" {
+    let site = vein.http.Site { fallback: html(200, "x", "<title>App</title> swagger _links user_login \"status\" Tomcat {path}") }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let b = Board.new(parse_signatures(BUILTIN)?)
+        let p = run(vein.target.parse("https://spa.test")?, mut b, 3)
+        assert !p.has("wordpress") && !p.has("swagger") && !p.has("spring") && !p.has("tomcat")
+    }
+}
+
+test "spring is recognized from its error page" {
+    let site = vein.http.Site { fallback: html(404, "", "<h1>Whitelabel Error Page</h1>") }.with("/", html(200, "", "hello"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let b = Board.new(parse_signatures(BUILTIN)?)
+        let p = run(vein.target.parse("http://api.test:8080")?, mut b, 2)
+        assert p.has("spring") && p.has("java")
+    }
+}
+
+test "evidence adds up without repeating a rule" {
+    let b = Board.new(parse_signatures("x | X | app |\n  40 body aaa\n  40 body bbb\n")?)
+    let once = Page { path: "/", body: "aaa", lower: "aaa" }
+    b.observe(once)
+    b.observe(once)
+    assert b.verdict().is_empty()
+    b.observe(Page { path: "/", body: "bbb", lower: "bbb" })
+    assert b.verdict()[0].confidence == 64
+}
+
+test "wappalyzer adds technologies, implications and evidence to vein's own" {
+    let rules = vein.wappalyzer.load("{\"apps\":{\"WordPress\":{\"cats\":[1],\"implies\":[\"PHP\"],\"html\":[\"wp-block\"]},\"PHP\":{\"cats\":[27]},\"Craft CMS\":{\"cats\":[1],\"implies\":[\"Yii\",\"Rust\\\\;confidence:30\"],\"cookies\":{\"craftsessionid\":\"\"}},\"Rust\":{\"cats\":[27]}}}")?
+    let b = Board.new(parse_signatures(BUILTIN)?).with_wappalyzer(move rules)
+    let r = html(200, "x", "<div class=wp-block></div>")
+    r.headers.push(vein.http.Header { name: "set-cookie", value: "CraftSessionId=1; path=/" })
+    b.observe(Page.from(r, "/"))
+    let ids = [t.id.clone() for t in b.verdict()]
+    assert ids.contains("wordpress") && ids.contains("craft-cms") && ids.contains("yii") && ids.contains("php") && !ids.contains("rust")
+}
+
+test "only links on the target name its language" {
+    let t = vein.target.parse("http://a.com")?
+    let b = Board.new(parse_signatures(BUILTIN)?)
+    b.observe_links(html_links(t, Page.from(html(200, "x", "<a href='https://ir.other.com/default.aspx'>"), "/")))
+    assert b.verdict().is_empty()
+    b.observe_links(html_links(t, Page.from(html(200, "x", "<a href='/Default.aspx?x=1'>"), "/")))
+    assert b.verdict()[0].id == "aspnet"
+}

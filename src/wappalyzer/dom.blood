@@ -1,0 +1,368 @@
+/// A small HTML tree, enough to answer the CSS selectors in Wappalyzer's rules.
+namespace vein.wappalyzer
+
+pub struct Element {
+    pub tag: str
+    /// Names are lowercase.
+    pub attrs: Vec<(str, str)>
+    /// Index of the parent plus one, 0 at the top.
+    pub parent: u64
+    /// Index of the last descendant, or the element's own.
+    pub last: u64
+}
+
+pub struct Tree {
+    pub elements: Vec<Element>
+    /// `(element, text)` in document order.
+    pub texts: Vec<(u64, str)>
+}
+
+const MAX_ELEMENTS: u64 = 20_000
+const VOID: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+const RAW: [str; 4] = ["script", "style", "textarea", "title"]
+
+priv fn listed(all: [str], word: str) -> bool { all.any({ w => w == word }) }
+
+priv fn name_byte(b: u8) -> bool { !std.text.is_ascii_space(b) && b != '>' && b != '/' && b != '=' && b != '"' && b != '\'' }
+
+/// `html` and `lower` differ only in case.
+pub fn Tree.parse(html: str, lower: str) -> Tree {
+    let t = Tree { elements: [], texts: [] }
+    if html.len() != lower.len() { return t }
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    while at < html.len() && t.elements.len() < MAX_ELEMENTS {
+        let lt = html.find_from("<", at) ?? html.len()
+        if lt > at && !open.is_empty() {
+            let text = vein.text.slice(html, at, lt).trim()
+            if !text.is_empty() { t.texts.push((open[open.len() - 1], text)) }
+        }
+        if lt + 1 >= html.len() { break }
+        let next = html.byte(lt + 1)
+        if next == '!' || next == '?' {
+            let comment = vein.text.has_at(html, "<!--", lt)
+            let close = if comment { "-->" } else { ">" }
+            at = (html.find_from(close, lt + 1) ?? html.len()) + close.len()
+            continue
+        }
+        if next == '/' {
+            let gt = html.find_from(">", lt) ?? html.len()
+            let name = vein.text.slice(lower, lt + 2, gt).trim()
+            let from = open.len()
+            while from > 0 && t.elements[open[from - 1]].tag != name { from -= 1 }
+            // A stray closing tag closes nothing.
+            if from > 0 { open.truncate(from - 1) }
+            at = gt + 1
+            continue
+        }
+        if !std.text.is_ascii_alpha(next) {
+            at = lt + 1
+            continue
+        }
+        let i = lt + 1
+        while i < html.len() && name_byte(html.byte(i)) { i += 1 }
+        let tag = vein.text.slice(lower, lt + 1, i)
+        let attrs: Vec<(str, str)> = []
+        let closed = false
+        while i < html.len() && html.byte(i) != '>' {
+            let b = html.byte(i)
+            closed = b == '/'
+            if !name_byte(b) {
+                i += 1
+                continue
+            }
+            let start = i
+            while i < html.len() && name_byte(html.byte(i)) { i += 1 }
+            let name = vein.text.slice(lower, start, i)
+            let eq = html.skip_bytes(i, { c => std.text.is_ascii_space(c) })
+            let value = ""
+            if eq < html.len() && html.byte(eq) == '=' {
+                i = html.skip_bytes(eq + 1, { c => std.text.is_ascii_space(c) })
+                let quote: u8 = if i < html.len() { html.byte(i) } else { ' ' }
+                if quote == '"' || quote == '\'' {
+                    let end = html.find_byte_from(i + 1, { c => c == quote }) ?? html.len()
+                    value = vein.text.slice(html, std.num.min(i + 1, end), end)
+                    i = std.num.min(end + 1, html.len())
+                } else {
+                    let end = html.find_byte_from(i, { c => std.text.is_ascii_space(c) || c == '>' }) ?? html.len()
+                    value = vein.text.slice(html, i, end)
+                    i = end
+                }
+            }
+            if attrs.len() < 64 { attrs.push((name, value)) }
+        }
+        at = std.num.min(i + 1, html.len())
+        let index = t.elements.len()
+        t.elements.push(Element { tag: tag.clone(), attrs, parent: if open.is_empty() { 0 } else { open[open.len() - 1] + 1 }, last: index })
+        for o in open { t.elements[o].last = index }
+        if listed(RAW, tag) {
+            let end = lower.find_from("</$tag", at) ?? html.len()
+            if end > at { t.texts.push((index, vein.text.slice(html, at, end))) }
+            at = (html.find_from(">", end) ?? html.len()) + 1
+        } else if !closed && !listed(VOID, tag) && open.len() < 200 {
+            open.push(index)
+        }
+    }
+    t
+}
+
+pub fn Element.get(e: Element, name: str) -> Option<str> {
+    for a in e.attrs {
+        if a.0 == name { return .Some(a.1.clone()) }
+    }
+    .None
+}
+
+/// All text inside an element.
+pub fn Tree.text(t: Tree, index: u64) -> str {
+    let out = ""
+    for x in t.texts {
+        if x.0 >= index && x.0 <= t.elements[index].last && out.len() < 20_000 {
+            if !out.is_empty() { out.push(" ") }
+            out.push(x.1)
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+enum Op { Tag, Has, Equals, Word, Prefix, Suffix, Contains, Dash }
+
+struct Test { op: Op, name: str, value: str, fold: bool = false, negate: bool = false }
+
+/// One step of a selector: how it relates to the step before it (` `, `>`, `+`, `~`), and its tests.
+struct Step { relation: u8, tests: Vec<Test> }
+
+pub struct Selector {
+    priv steps: Vec<Step>
+    /// Text the page must contain for this to match, lowercase. Empty when there's none.
+    pub needle: str
+}
+
+struct Reader { text: str, at: u64 }
+
+priv fn Reader.peek(r: Reader) -> u8 { if r.at < r.text.len() { r.text.byte(r.at) } else { 0 } }
+
+priv fn Reader.word(mut r: Reader) -> str {
+    let out = ""
+    while r.at < r.text.len() {
+        let b = r.text.byte(r.at)
+        if b == '\\' && r.at + 1 < r.text.len() {
+            r.at += 1
+        } else if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b >= 128) {
+            break
+        }
+        let next = r.at + 1
+        while next < r.text.len() && r.text.byte(next) >= 128 && r.text.byte(next) < 192 { next += 1 }
+        out.push(vein.text.slice(r.text, r.at, next))
+        r.at = next
+    }
+    out
+}
+
+priv fn Reader.space(mut r: Reader) -> bool {
+    let from = r.at
+    while std.text.is_ascii_space(r.peek()) { r.at += 1 }
+    r.at > from
+}
+
+/// `[name]`, `[name='value']` and the operator forms, from after the bracket.
+priv fn Reader.attribute(mut r: Reader) -> Option<Test> {
+    let _ = r.space()
+    let name = r.word()
+    while r.peek() == ':' || r.peek() == '.' {
+        name.push_scalar(r.peek().to_u32())
+        r.at += 1
+        name.push(r.word())
+    }
+    let _ = r.space()
+    if name.is_empty() { return .None }
+    if r.peek() == ']' {
+        r.at += 1
+        return .Some(Test { op: .Has, name: name.lower(), value: "" })
+    }
+    let op: Op = match r.peek() {
+        '=' => .Equals,
+        '~' => .Word,
+        '^' => .Prefix,
+        '$' => .Suffix,
+        '*' => .Contains,
+        '|' => .Dash,
+        _ => { return .None }
+    }
+    r.at += if op == .Equals { 1 } else { 2 }
+    let _ = r.space()
+    let quote = r.peek()
+    let value = ""
+    if quote == '"' || quote == '\'' {
+        let end = r.text.find_byte_from(r.at + 1, { b => b == quote }) ?? r.text.len()
+        if end == r.text.len() { return .None }
+        value = vein.text.slice(r.text, r.at + 1, end)
+        r.at = end + 1
+    } else {
+        let end = r.text.find_byte_from(r.at, { b => b == ']' || std.text.is_ascii_space(b) }) ?? r.text.len()
+        value = vein.text.slice(r.text, r.at, end)
+        r.at = end
+    }
+    let _ = r.space()
+    let fold = r.peek() == 'i' || r.peek() == 'I'
+    if fold || r.peek() == 's' { r.at += 1 }
+    let _ = r.space()
+    if r.peek() != ']' { return .None }
+    r.at += 1
+    .Some(Test { op, name: name.lower(), value, fold })
+}
+
+/// Tag, classes, id, attributes and `:not(..)` up to the next combinator. `.None` for anything else.
+priv fn Reader.step(mut r: Reader, relation: u8) -> Option<Step> {
+    let tests: Vec<Test> = []
+    while r.at < r.text.len() {
+        let b = r.peek()
+        if std.text.is_ascii_space(b) || b == ',' || b == '>' || b == '+' || b == '~' || b == ')' { break }
+        if b == '*' {
+            r.at += 1
+            tests.push(Test { op: .Tag, name: "", value: "" })
+        } else if b == '#' || b == '.' {
+            r.at += 1
+            let word = r.word()
+            if word.is_empty() { return .None }
+            tests.push(Test { op: if b == '#' { .Equals } else { .Word }, name: if b == '#' { "id" } else { "class" }, value: word })
+        } else if b == '[' {
+            r.at += 1
+            let .Some(t) = r.attribute() else { return .None }
+            tests.push(t)
+        } else if b == ':' {
+            if !vein.text.has_at(r.text, ":not(", r.at) { return .None }
+            r.at += 5
+            let .Some(inner) = r.step(' ') else { return .None }
+            if r.peek() != ')' || inner.tests.len() != 1 { return .None }
+            r.at += 1
+            for t in inner.tests { tests.push(Test { negate: true, ..t.clone() }) }
+        } else {
+            let word = r.word()
+            if word.is_empty() { return .None }
+            tests.push(Test { op: .Tag, name: "", value: word.lower() })
+        }
+    }
+    if tests.is_empty() { .None } else { .Some(Step { relation, tests }) }
+}
+
+/// The comma-separated selectors of a rule. Ones that aren't understood are left out.
+pub fn parse_selectors(text: str) -> Vec<Selector> {
+    let out: Vec<Selector> = []
+    let r = Reader { text: text.clone(), at: 0 }
+    while r.at < text.len() {
+        let steps: Vec<Step> = []
+        let relation: u8 = ' '
+        let good = true
+        while true {
+            let _ = r.space()
+            let .Some(s) = r.step(relation) else {
+                good = false
+                break
+            }
+            steps.push(s)
+            relation = if r.space() { ' ' } else { 0 }
+            let b = r.peek()
+            if b == '>' || b == '+' || b == '~' {
+                relation = b
+                r.at += 1
+            } else if b == ',' || b == 0 {
+                break
+            }
+        }
+        if good {
+            out.push(Selector { needle: needle_of(steps), steps })
+        } else {
+            r.at = skip_group(text, r.at)
+        }
+        if r.peek() == ',' { r.at += 1 } else if r.at < text.len() && good { break }
+    }
+    out
+}
+
+/// The comma that ends a group nobody could read, outside quotes and brackets.
+priv fn skip_group(text: str, from: u64) -> u64 {
+    let quote: u8 = 0
+    let i = from
+    while i < text.len() {
+        let b = text.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == ',' {
+            break
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn needle_of(steps: Vec<Step>) -> str {
+    let best = ""
+    for s in steps {
+        for t in s.tests {
+            let text = if t.op == .Has { t.name } else { t.value }
+            if !t.negate && text.len() >= 3 && text.len() > best.len() { best = text.clone() }
+        }
+    }
+    std.text.ascii_lower_str(best)
+}
+
+priv fn Test.holds(t: Test, e: Element) -> bool {
+    let yes = if t.op == .Tag {
+        t.value.is_empty() || e.tag == t.value
+    } else if e.get(t.name) is .Some(raw) {
+        let have = if t.fold { raw.lower() } else { raw }
+        let want = if t.fold { t.value.lower() } else { t.value.clone() }
+        match t.op {
+            .Has | .Tag => true,
+            .Equals => have == want,
+            .Word => !want.is_empty() && have.split(" ").any({ w => w == want }),
+            .Prefix => !want.is_empty() && have.starts_with(want),
+            .Suffix => !want.is_empty() && have.ends_with(want),
+            .Contains => !want.is_empty() && have.contains(want),
+            .Dash => have == want || have.starts_with("$want-"),
+        }
+    } else {
+        false
+    }
+    yes != t.negate
+}
+
+priv fn Selector.at(s: Selector, t: Tree, index: u64, step: u64) -> bool {
+    let e = t.elements[index].clone()
+    if s.steps[step].tests.any({ x => !x.holds(e) }) { return false }
+    if step == 0 { return true }
+    let relation = s.steps[step].relation
+    if relation == ' ' || relation == '>' {
+        let up = e.parent
+        while up > 0 {
+            if s.at(t, up - 1, step - 1) { return true }
+            if relation == '>' { return false }
+            up = t.elements[up - 1].parent
+        }
+        return false
+    }
+    let i = index
+    while i > 0 {
+        i -= 1
+        if t.elements[i].parent == e.parent {
+            if s.at(t, i, step - 1) { return true }
+            if relation == '+' { return false }
+        } else if i + 1 == e.parent {
+            return false
+        }
+    }
+    false
+}
+
+/// Elements the selector picks, at most `max`.
+pub fn Selector.find(s: Selector, t: Tree, max: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..t.elements.len() {
+        if out.len() < max && s.at(t, i, s.steps.len() - 1) { out.push(i) }
+    }
+    out
+}

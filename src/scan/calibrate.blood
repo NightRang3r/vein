@@ -1,0 +1,110 @@
+/// Telling real content from pages a target serves for anything.
+///
+/// Two made-up names of different lengths are requested next to a candidate. How their answers
+/// differ says how a page grows with the reflected name, so a candidate's expected size is known.
+namespace vein.scan
+
+/// One response, reduced to what comparing needs.
+pub struct Shape {
+    pub status: u64
+    pub words: u64
+    pub lines: u64
+    pub raw_length: u64
+    /// Bytes without the reflected path.
+    pub length: u64
+    /// Bytes of the requested name, for reflections that `length` still contains.
+    pub name: u64
+    /// Redirect target as sent, and without the requested name.
+    pub raw_location: str
+    pub location: str
+    pub content_type: str
+}
+
+pub fn parent_of(path: str) -> str {
+    let bare = vein.text.before(path, "?")
+    let end = if bare.ends_with("/") && bare.len() > 1 { bare.len() - 1 } else { bare.len() }
+    vein.text.slice(bare, 0, (vein.text.slice(bare, 0, end).rfind("/") ?? 0) + 1)
+}
+
+/// The last segment, without its trailing slash.
+pub fn name_of(path: str) -> str {
+    let bare = vein.text.before(path, "?")
+    let name = vein.text.tail(bare, std.num.min(parent_of(path).len(), bare.len()))
+    vein.text.before(name, "/")
+}
+
+/// Servers treat names differently by how they look, so each look has its own baseline. The text
+/// holds `*` where a made-up name goes.
+pub fn look_of(path: str) -> str {
+    let name = name_of(path)
+    let slash = if !name.is_empty() && vein.text.before(path, "?").ends_with("/") { "/" } else { "" }
+    if path.contains("?") { return "$name$slash?*=1" }
+    if name.starts_with(".ht") { return ".ht*$slash" }
+    if name.starts_with(".") { return ".*$slash" }
+    if name.ends_with("~") { return "*~$slash" }
+    let dot = name.rfind(".") ?? name.len()
+    "*${vein.text.tail(name, dot).lower()}$slash"
+}
+
+/// Hidden files with an extension answer to its handler as well: `.*.php` for `.env.php`.
+pub fn handler_look(path: str) -> str {
+    let name = name_of(path)
+    let dot = name.rfind(".") ?? 0
+    if !name.starts_with(".") || name.starts_with(".ht") || dot == 0 || path.contains("?") || path.ends_with("/") { return "" }
+    ".*${vein.text.tail(name, dot).lower()}"
+}
+
+pub fn shape_of(r: vein.http.Response, path: str, name: str) -> Shape {
+    let bare = if path.ends_with("/") && path.len() > 1 { vein.text.slice(path, 0, path.len() - 1) } else { path.clone() }
+    let body = if bare.len() > 1 { r.body.replace(bare, "") } else { r.body.clone() }
+    let cut = r.body.len() - body.len()
+    let location = r.header("location")
+    let plain = if bare.len() > 1 { location.replace(bare, "").replace(bare.replace("/", "%2F"), "") } else { location.clone() }
+    Shape {
+        status: r.status,
+        words: vein.text.count_words(r.body),
+        lines: vein.text.count_lines(r.body),
+        raw_length: r.length,
+        length: if r.length > cut { r.length - cut } else { 0 },
+        name: name.len(),
+        raw_location: location,
+        location: if name.len() > 3 { plain.replace(name, "") } else { plain },
+        content_type: r.content_type(),
+    }
+}
+
+pub struct Baseline {
+    pub shapes: Vec<Shape> = []
+    pub waiting: u64 = 0
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+priv fn same_redirect(c: Shape, a: Shape) -> bool {
+    if c.location == a.location || c.raw_location == a.raw_location { return true }
+    // Login walls carry the requested path in the query.
+    c.raw_location.contains("?") && vein.text.before(c.raw_location, "?") == vein.text.before(a.raw_location, "?")
+}
+
+pub fn alike(c: Shape, a: Shape) -> bool {
+    if c.status != a.status || c.content_type != a.content_type { return false }
+    if c.status >= 300 && c.status < 400 { return same_redirect(c, a) }
+    // Stripping a short path like `/js` can hit unrelated text, so untouched sizes count too.
+    if c.length == a.length || c.raw_length == a.raw_length { return true }
+    if c.words != a.words || c.lines != a.lines { return false }
+    // A name reflected k times makes the bodies differ by k times the names' difference.
+    let step = gap(c.name, a.name)
+    step > 0 && gap(c.length, a.length) % step == 0 && gap(c.length, a.length) / step <= 20
+}
+
+/// Whether a response is what made-up names get here.
+pub fn Baseline.covers(b: Baseline, c: Shape) -> bool {
+    if b.shapes.any({ a => alike(c, a) }) { return true }
+    if b.shapes.len() < 2 { return false }
+    let (x, y) = (b.shapes[0].clone(), b.shapes[1].clone())
+    if c.status != x.status || c.status != y.status || c.content_type != x.content_type || alike(x, y) { return false }
+    // The page changes on its own: accept what stays within that variation.
+    let spread = gap(x.words, y.words) * 2 + x.words / 50 + 1
+    let stretch = gap(x.length, y.length) * 2 + x.length / 50
+    gap(c.words, x.words) <= spread && gap(c.length, x.length) <= stretch
+}

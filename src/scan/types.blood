@@ -1,0 +1,69 @@
+/// What the engine reports, and where.
+namespace vein.scan
+
+pub struct Finding {
+    pub url: str
+    pub path: str
+    pub status: u64
+    pub length: u64
+    pub words: u64
+    pub lines: u64
+    pub content_type: str
+    pub title: str
+    pub location: str
+    /// The wordlist or behaviour that led here.
+    pub source: str
+    pub elapsed_ms: u64
+}
+
+@derive(Copy)
+pub struct Progress {
+    pub done: u64 = 0
+    pub total: u64 = 0
+    pub found: u64 = 0
+    pub requests: u64 = 0
+    pub errors: u64 = 0
+}
+
+/// A finding of an earlier run, with what is needed to pick up from it.
+pub struct Mark { pub path: str, pub source: str, pub depth: u64, pub hops: u64 }
+
+/// How far a stopped scan came.
+pub struct Saved {
+    pub root: str
+    pub marks: Vec<Mark> = []
+    /// Paths a model proposed, so they needn't be paid for twice.
+    pub ai: Vec<str> = []
+    /// Hashes of the paths that are dealt with. Findings aren't among them: reading them again
+    /// brings back everything they led to.
+    pub done: Vec<u64> = []
+}
+
+/// Receives results while the scan runs.
+pub service Sink {
+    fn found(host: str, f: Finding);
+    fn progress(host: str, p: Progress);
+}
+
+/// Collects in memory, for tests.
+pub layer Sink.Quiet: Sink {
+    fn found(_host: str, _f: Finding) {}
+    fn progress(_host: str, _p: Progress) {}
+}
+
+pub struct Options {
+    pub rules: Rules
+    pub calibrate: bool = true
+    /// Follow links in findings and add wordlists for technologies they reveal.
+    pub adaptive: bool = true
+    pub mutations: bool = true
+    pub recursive: bool = false
+    pub depth: u64 = 2
+    pub max_words: u64 = 0
+    pub max_errors: u64 = 30
+    /// Requests handed to the transport at a time.
+    pub window: u64 = 80
+    /// Leave out paths that would end the session the user's headers carry.
+    pub keep_session: bool = false
+    pub excluded: vein.target.Excluded = vein.target.Excluded.none()
+}

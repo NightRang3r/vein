@@ -1,0 +1,45 @@
+namespace vein.cli
+
+test "short, long, double-dash and equals forms" {
+    let v = parse(["-u", "a.com,b.com", "--target", "c.com", "-c=10", "-silent", "-H", "Cookie: a=1, b=2"])?
+    let o = Options.from(v)
+    assert o.targets == ["a.com", "b.com", "c.com"]
+    assert o.concurrency == 10
+    assert o.silent
+    assert o.headers == ["Cookie: a=1, b=2"]
+    assert o.rate_limit == 150
+    assert o.calibrate
+}
+
+test "errors read like goflags" {
+    let e = (try parse(["-foo"])).err()
+    assert e is .Some(x) && x.message() == "flag provided but not defined: -foo"
+    let missing = (try parse(["-u"])).err()
+    assert missing is .Some(x) && x.message() == "flag needs an argument: -u"
+    let bad = (try parse(["-c", "x"])).err()
+    assert bad is .Some(x) && x.message().contains("invalid value")
+}
+
+test "config values lose to the command line" {
+    let v = parse(["-c", "7"])?
+    v.merge_config([("c", "99"), ("rate-limit", "20"), ("H", "A: 1"), ("H", "B: 2")])?
+    let o = Options.from(v)
+    assert o.concurrency == 7
+    assert o.rate_limit == 20
+    assert o.headers == ["A: 1", "B: 2"]
+}
+
+test "flag names are unique" {
+    let seen: Vec<str> = []
+    for g in groups() {
+        for f in g.flags {
+            assert !seen.contains(f.short)
+            seen.push(f.short.clone())
+            if f.long != f.short {
+                assert !seen.contains(f.long)
+                seen.push(f.long.clone())
+            }
+        }
+    }
+    assert usage().contains("-mc, -match-code string")
+}

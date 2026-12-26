@@ -1,0 +1,114 @@
+/// The AI services vein can ask, and finding their keys.
+namespace vein.ai
+
+@derive(Copy, Eq)
+pub enum Protocol { Anthropic, Chat }
+
+pub struct Provider {
+    pub id: str
+    pub model: str
+    /// The full endpoint of the default service.
+    pub url: str
+    pub env: Vec<str>
+    pub protocol: Protocol = .Chat
+    /// What this service calls the limit on the reply's size.
+    pub limit_field: str = "max_tokens"
+}
+
+pub fn providers() -> Vec<Provider> {
+    [
+        Provider { id: "anthropic", model: "claude-sonnet-5-6", url: "https://api.anthropic.com/v1/messages", env: ["ANTHROPIC_API_KEY"], protocol: .Anthropic },
+        Provider { id: "openai", model: "gpt-6.2-sol", url: "https://api.openai.com/v1/chat/completions", env: ["OPENAI_API_KEY"], limit_field: "max_completion_tokens" },
+        Provider { id: "deepseek", model: "deepseek-flash", url: "https://api.deepseek.com/chat/completions", env: ["DEEPSEEK_API_KEY"] },
+        Provider { id: "kimi", model: "kimi-k3.1-pro", url: "https://api.moonshot.ai/v1/chat/completions", env: ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
+        Provider { id: "zai", model: "glm-5.4", url: "https://api.z.ai/api/paas/v4/chat/completions", env: ["ZAI_API_KEY"] },
+    ]
+}
+
+/// Any OpenAI-compatible service, reached with `-ai-url` and `-ai-model`.
+pub const CUSTOM: str = "custom"
+
+/// A provider with everything needed to call it.
+pub struct Client {
+    pub provider: Provider
+    pub key: str
+}
+
+pub enum SetupError {
+    UnknownProvider { id: str }
+    NoKey { id: str }
+    NoProvider
+    NeedsUrl
+    /// Only this machine may be reached without TLS.
+    PlainUrl { url: str }
+}
+
+pub fn SetupError.message(e: SetupError) -> str {
+    match e {
+        .UnknownProvider { id } => "unknown ai provider \"$id\", use one of ${provider_ids()}",
+        .NoKey { id } => "no api key for $id, run 'vein -auth $id' or set its environment variable",
+        .NoProvider => "no ai provider has an api key, run 'vein -auth <provider>' with one of ${provider_ids()}",
+        .NeedsUrl => "the custom ai provider needs -ai-url and -ai-model",
+        .PlainUrl { url } => "refusing to send an api key to \"$url\" without https",
+    }
+}
+
+pub fn provider_ids() -> str {
+    let ids = [p.id.clone() for p in providers()]
+    ids.push(CUSTOM.clone())
+    std.text.join(ids, ", ")
+}
+
+pub fn known(id: str) -> bool { id == CUSTOM || providers().any({ p => p.id == id }) }
+
+/// Keys for one provider: its environment variables, then the provider configuration.
+pub fn key_for(p: Provider, saved: Vec<(str, str)>) -> str needs { std.sys.Env } {
+    for name in p.env {
+        let value = std.sys.Env.var_non_empty(name) ?? ""
+        if !value.is_empty() { return value.trim() }
+    }
+    for pair in saved {
+        if pair.0 == p.id && !pair.1.is_empty() { return pair.1.trim() }
+    }
+    ""
+}
+
+priv fn is_local(url: str) -> bool {
+    for start in ["http://127.0.0.1:", "http://localhost:", "http://127.0.0.1/", "http://localhost/", "http://[::1]:"] {
+        if url.starts_with(start) { return true }
+    }
+    false
+}
+
+/// Accepts a base URL (`https://host/v1`) or a full endpoint.
+priv fn endpoint(url: str, protocol: Protocol) -> str {
+    let tail = if protocol == .Anthropic { "/messages" } else { "/chat/completions" }
+    let bare = if url.ends_with("/") { vein.text.slice(url, 0, url.len() - 1) } else { url.clone() }
+    if bare.ends_with(tail) { bare } else { "$bare$tail" }
+}
+
+/// Settles which provider to use. An empty `id` takes the first one with a key.
+pub fn connect(id: str, model: str, url: str, saved: Vec<(str, str)>) -> Client needs { std.sys.Env } fails { SetupError } {
+    if !id.is_empty() && !known(id) { fail .UnknownProvider { id: id.clone() } }
+    let chosen: Option<Client> = .None
+    if id == CUSTOM {
+        if url.is_empty() || model.is_empty() { fail .NeedsUrl }
+        let p = Provider { id: CUSTOM, model: "", url: "", env: ["VEIN_AI_API_KEY"] }
+        let key = key_for(p, saved)
+        chosen = .Some(Client { provider: p, key })
+    }
+    for p in providers() {
+        if chosen.is_some() || (!id.is_empty() && p.id != id) { continue }
+        let key = key_for(p, saved)
+        if key.is_empty() {
+            if !id.is_empty() { fail .NoKey { id: id.clone() } }
+            continue
+        }
+        chosen = .Some(Client { provider: p.clone(), key })
+    }
+    let .Some(client) = chosen else { fail .NoProvider }
+    if !model.is_empty() { client.provider.model = model.clone() }
+    if !url.is_empty() { client.provider.url = endpoint(url, client.provider.protocol) }
+    if !client.provider.url.starts_with("https://") && !is_local(client.provider.url) { fail .PlainUrl { url: client.provider.url.clone() } }
+    client
+}

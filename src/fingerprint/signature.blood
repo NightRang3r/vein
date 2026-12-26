@@ -1,0 +1,104 @@
+/// Parsing signature text into rules.
+namespace vein.fingerprint
+
+@derive(Copy, Eq)
+pub enum RuleKind { Header, Cookie, Body, Title, Generator, Script, Link, Cert, Error, Favicon, Probe }
+
+pub struct Rule {
+    pub kind: RuleKind
+    pub confidence: u64
+    /// Header or cookie name, favicon hash, or probe path. Lowercase except for probe paths.
+    pub arg: str
+    /// Lowercase, `{v}` marks the version. Empty matches presence alone.
+    pub pattern: str
+}
+
+pub struct Implied { pub id: str, pub confidence: u64 = 100 }
+
+pub struct Signature {
+    pub id: str
+    pub name: str
+    pub category: str
+    pub implies: Vec<Implied>
+    pub rules: Vec<Rule>
+}
+
+pub struct BadSignature { pub line: u64, pub text: str }
+
+priv fn parse_rule(line: str) -> Option<Rule> {
+    let confidence: Option<u64> = try std.num.parse_u64(vein.text.before(line, " "))
+    let .Some(weight) = confidence else { return .None }
+    let rest = vein.text.after(line, " ").trim()
+    let word = vein.text.before(rest, " ")
+    let value = vein.text.after(rest, " ").trim().replace("\\n", "\n").replace("\\t", "\t")
+    if weight == 0 || weight > 100 || value.is_empty() { return .None }
+    let whole = Rule { kind: .Body, confidence: weight, arg: "", pattern: value.lower() }
+    let split = Rule { kind: .Header, confidence: weight, arg: vein.text.before(value, " ").lower(), pattern: vein.text.after(value, " ").trim().lower() }
+    match word {
+        "header" => .Some(split),
+        "cookie" => .Some(Rule { kind: .Cookie, arg: value.lower(), pattern: "", confidence: weight }),
+        "favicon" => .Some(Rule { kind: .Favicon, arg: value, pattern: "", confidence: weight }),
+        "probe" => .Some(Rule { kind: .Probe, arg: vein.text.before(value, " "), ..split }),
+        "body" => .Some(whole),
+        "title" => .Some(Rule { kind: .Title, ..whole }),
+        "generator" => .Some(Rule { kind: .Generator, ..whole }),
+        "script" => .Some(Rule { kind: .Script, ..whole }),
+        "link" => .Some(Rule { kind: .Link, ..whole }),
+        "cert" => .Some(Rule { kind: .Cert, ..whole }),
+        "error" => .Some(Rule { kind: .Error, ..whole }),
+        _ => .None,
+    }
+}
+
+pub fn parse_signatures(text: str) -> Vec<Signature> fails { BadSignature } {
+    let out: Vec<Signature> = []
+    let number: u64 = 0
+    for raw in text.lines() {
+        number += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let indented = raw.starts_with(" ") || raw.starts_with("\t")
+        if indented {
+            let .Some(rule) = parse_rule(line) else { fail BadSignature { line: number, text: line } }
+            if out.is_empty() { fail BadSignature { line: number, text: line } }
+            let last = out.len() - 1
+            out[last].rules.push(rule)
+        } else {
+            let parts = [p.trim() for p in line.split("|")]
+            if parts.len() != 4 || parts[0].is_empty() { fail BadSignature { line: number, text: line } }
+            out.push(Signature {
+                id: parts[0].lower(),
+                name: parts[1].clone(),
+                category: parts[2].clone(),
+                implies: [Implied { id: i.clone() } for i in vein.text.items(parts[3])],
+                rules: [],
+            })
+        }
+    }
+    out
+}
+
+/// The outcome of matching one pattern: whether it hit, and the version it captured.
+pub struct Hit { pub hit: bool, pub version: str = "" }
+
+priv fn version_at(text: str, from: u64) -> str {
+    let end = text.skip_bytes(from, { b => std.text.is_ascii_digit(b) || b == '.' })
+    let raw = vein.text.slice(text, from, end)
+    raw.trim_bytes({ b => b == '.' })
+}
+
+/// `text` and `pattern` are both lowercase.
+pub fn match_pattern(text: str, pattern: str) -> Hit {
+    let mark = pattern.find("{v}") ?? pattern.len()
+    if mark == pattern.len() { return Hit { hit: text.contains(pattern) } }
+    let head = vein.text.slice(pattern, 0, mark)
+    let from: u64 = 0
+    while from <= text.len() {
+        let at = text.find_from(head, from) ?? text.len()
+        if at >= text.len() { break }
+        let version = version_at(text, at + head.len())
+        if !version.is_empty() { return Hit { hit: true, version } }
+        from = at + 1
+    }
+    Hit { hit: false }
+}
