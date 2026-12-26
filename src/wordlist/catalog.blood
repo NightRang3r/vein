@@ -60,6 +60,7 @@ pub fn catalog() -> Vec<Entry> {
         entry("aspnet", "ASP.NET configuration, handlers and pages", .Language, "aspnet", ASPNET),
         entry("asp", "Classic ASP pages and Access databases", .Language, "asp", ASP),
         entry("java", "Java web applications, consoles and servlets", .Language, "java", JAVA),
+        entry("webapp", "Accounts, sign-in and settings routes of custom applications", .Language, "flask,django,fastapi,laravel", WEBAPP),
         entry("python", "Python applications and notebooks", .Language, "python", PYTHON),
         entry("ruby", "Rails and Ruby applications", .Language, "ruby", RUBY),
         entry("node", "Node.js applications and headless CMSs", .Language, "node", NODE),
