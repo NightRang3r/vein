@@ -83,7 +83,7 @@ priv fn read_front(t: vein.target.Target, start: str, mut b: Board, mut out: Pro
         b.observe_links(links)
         absorb(mut out.paths, links)
         absorb(mut out.hosts, sibling_hosts(t, r.body))
-        absorb(mut out.paths, script_paths(r.body))
+        absorb(mut out.paths, script_paths(t, r.body))
         let location = r.header("location")
         if r.status < 300 || r.status >= 400 || location.is_empty() { return page }
         let .Some(next) = t.resolve(path, location) else { return page }
@@ -181,7 +181,7 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
         if !r.ok() || r.status != 200 || r.content_type() == "text/html" { continue }
         if sample.is_none() && r.length > 0 && !r.truncated { sample = .Some(i) }
         b.observe(Page { path: sources[i].clone(), headers: r.headers.clone() })
-        absorb(mut out.paths, script_paths(r.body))
+        absorb(mut out.paths, script_paths(t, r.body))
         absorb(mut out.hosts, sibling_hosts(t, r.body))
         b.observe_script(r.body)
     }

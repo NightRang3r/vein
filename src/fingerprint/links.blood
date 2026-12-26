@@ -28,9 +28,33 @@ priv fn looks_like_path(s: str) -> bool {
     s.starts_with("api/") || s.starts_with("v1/") || s.starts_with("v2/") || s.starts_with("rest/")
 }
 
-/// Every quoted path in a script.
-pub fn script_paths(body: str) -> Vec<str> {
+const MAX_BASES: u64 = 3
+const MAX_BASED: u64 = 500
+
+/// The folder a quoted string puts in front of an API's routes, as in `${host}/api/v1`. Empty when
+/// it is none, or on somebody else's host.
+priv fn base_named(t: vein.target.Target, text: str) -> str {
+    let rest = text.clone()
+    if text.starts_with("$${") {
+        rest = vein.text.after(text, "}")
+    } else if text.contains("://") {
+        let after = vein.text.after(text, "://")
+        let host = vein.text.before(after, "/")
+        if host.lower() != t.host && sibling_hosts(t, text).is_empty() { return "" }
+        rest = vein.text.tail(after, host.len())
+    }
+    if rest.ends_with("/") { rest = vein.text.slice(rest, 0, rest.len() - 1) }
+    let plain = !std.bytes.of_str(rest).any({ b => !(std.text.is_ascii_alnum(b) || b == '/' || b == '-' || b == '_' || b == '.') })
+    if !rest.starts_with("/") || rest.starts_with("//") || !plain { return "" }
+    let last = vein.text.tail(rest, (rest.rfind("/") ?? 0) + 1).lower()
+    let version = last.len() > 1 && last.starts_with("v") && !std.bytes.of_str(vein.text.tail(last, 1)).any({ b => !std.text.is_ascii_digit(b) })
+    if version || last == "api" || last == "rest" { rest } else { "" }
+}
+
+/// Every quoted path in a script, also below the API folder that the script names.
+pub fn script_paths(t: vein.target.Target, body: str) -> Vec<str> {
     let out: Vec<str> = []
+    let bases: Vec<str> = []
     let seen: Set<str> = Set.new()
     let data = std.bytes.of_str(body)
     let i: u64 = 0
@@ -43,12 +67,22 @@ pub fn script_paths(body: str) -> Vec<str> {
         if end >= data.len() || data[end] != q { continue }
         let text = std.text.from_utf8_lossy(data[i..end])
         let path = vein.text.before(vein.text.before(text, "?"), "#")
+        let base = base_named(t, text)
+        if bases.len() < MAX_BASES { vein.text.push_unique(mut bases, base) }
         if looks_like_path(path) {
             let rooted = if path.starts_with("/") { path } else { "/$path" }
             if seen.insert(rooted.clone()) { out.push(rooted) }
             i = end + 1
         }
     }
+    let based: Vec<str> = []
+    for base in bases {
+        for p in out {
+            let path = "$base$p"
+            if based.len() < MAX_BASED && !p.starts_with("$base/") && p != base && !is_asset(p) && !p.ends_with(".js") && seen.insert(path.clone()) { based.push(path) }
+        }
+    }
+    out.append_cloned(based)
     out
 }
 
