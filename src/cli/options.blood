@@ -61,6 +61,7 @@ pub struct Options {
     pub follow: bool
     pub rate_limit: u64
     pub concurrency: u64
+    pub bulk_size: u64
     pub timeout: u64
     pub retries: u64
     pub max_host_error: u64
@@ -137,6 +138,7 @@ pub fn Options.from(v: Values) -> Options {
         follow: v.on("follow-redirects"),
         rate_limit: v.number("rate-limit"),
         concurrency: std.num.clamp(v.number("concurrency"), 1, 500),
+        bulk_size: std.num.clamp(v.number("bulk-size"), 1, 100),
         timeout: std.num.max(v.number("timeout"), 1),
         retries: v.number("retries"),
         max_host_error: v.number("max-host-error"),

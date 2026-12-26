@@ -122,8 +122,9 @@ pub fn groups() -> Vec<Group> {
             flag("fr", "follow-redirects", .Switch, "scan the host a target redirects to, whichever it is (default same host and www only)"),
         ] },
         Group { title: "RATE-LIMIT", flags: [
-            number("rl", "rate-limit", "maximum number of requests to send per second (0 = unlimited)", "150"),
-            number("c", "concurrency", "maximum number of requests in flight", "40"),
+            number("rl", "rate-limit", "maximum number of requests to send per second to each target (0 = unlimited)", "150"),
+            number("c", "concurrency", "maximum number of requests in flight for each target", "40"),
+            number("bs", "bulk-size", "maximum number of targets to scan in parallel, never two on the same host", "10"),
         ] },
         Group { title: "OPTIMIZATIONS", flags: [
             flag("mt", "max-time", .Text, "stop after this long and save the progress (-mt 30m)"),

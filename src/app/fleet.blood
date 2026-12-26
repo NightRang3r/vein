@@ -1,0 +1,108 @@
+/// Scanning many targets at once, each with its own transport, pace and block detection.
+namespace vein.app
+
+/// What every target needs to know.
+pub struct Mission {
+    pub plan: Plan
+    pub http: vein.http.Config
+    pub report: vein.report.Config
+    /// Roots an earlier run finished.
+    pub finished: Vec<str>
+    /// Whether targets are searched, rather than only fingerprinted.
+    pub scans: bool
+    /// Whether log lines name their target.
+    pub tagged: bool
+}
+
+/// What the targets have come to so far.
+pub struct Ledger {
+    pub progress: Progress
+    pub total: u64 = 0
+    priv taken: Set<str> = Set.new()
+    /// Why the run can't go on, empty when it can.
+    pub broken: str = ""
+}
+
+/// Targets on one host stay together, in order: side by side they would double its load.
+pub fn by_host(targets: Vec<vein.target.Target>) -> Vec<Vec<vein.target.Target>> {
+    let out: Vec<Vec<vein.target.Target>> = []
+    let index: Map<str, u64> = Map.new()
+    for t in targets {
+        let name = t.hostname()
+        if name.starts_with("www.") { name = vein.text.tail(name, 4) }
+        if index.lookup(name) is .Some(at) {
+            out[at].push(t.clone())
+        } else {
+            index.insert(name, out.len())
+            out.push([t.clone()])
+        }
+    }
+    out
+}
+
+/// False when the target was, or is being, scanned under another name.
+priv fn Ledger.take(mut l: Ledger, m: Mission, root: str) -> bool { l.taken.insert(root.clone()) && !(m.scans && m.finished.contains(root)) }
+
+priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) needs {
+    vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, std.sys.Fs, std.sys.Random, std.sys.Clock
+} {
+    let config = m.http.clone()
+    let output = m.plan.options.output.clone()
+    provide { vein.console.Console.Tagged(if m.tagged { given.host.clone() } else { "" }), vein.http.Http.Live(move config), vein.report.Sink.Live(m.report, move output) } {
+        let t = settle(given, m.plan.options.follow, !m.plan.options.headers.is_empty())
+        if vein.stop.requested() { return }
+        if !ledger.with({ mut l => l.take(m, t.root()) }) {
+            vein.console.info("Skipping ${given.host}, ${t.root()} was already scanned")
+            return
+        }
+        match try scan_target(m.plan, t) {
+            .Err(e) => {
+                ledger.with { mut l => l.broken = e.why.clone() }
+                vein.stop.Stop.now(.Broken)
+            }
+            .Ok(result) => {
+                ledger.with { mut l =>
+                    l.total += result.found
+                    if !m.scans || !result.reached { return }
+                    if result.saved is .Some(s) { l.progress.stopped.push(s.clone()) } else { l.progress.finished.push(t.root()) }
+                    // With more targets to come, what's done should survive whatever happens to this run.
+                    if m.tagged { l.progress.save() }
+                }
+            }
+        }
+    }
+}
+
+/// Visits all targets, `width` hosts at a time, and answers the ledger. Ctrl+C and the time limit
+/// (a clock reading, 0 for none) are watched here for all of them.
+pub fn sweep(m: Mission, targets: Vec<vein.target.Target>, width: u64, deadline: u64, move ledger: Ledger) -> Ledger needs {
+    vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Signals, std.tasks.Tasks
+} {
+    let hosts = by_host(targets)
+    let shared = Mutex.new(move ledger)
+    let finished: Atomic<bool> = Atomic.new(false)
+    let watcher: Option<std.sys.SignalWatcher> = try std.sys.Signals.open([.Int, .Term, .Hup])
+    scope {
+        let work = fork {
+            std.tasks.for_n_unordered(hosts.len(), width, { i =>
+                for t in hosts[i] { if !vein.stop.requested() { visit(m, t, shared) } }
+            })
+            finished.store(true, .Release)
+        }
+        while !finished.load(.Acquire) {
+            if watcher is .Some(w) {
+                let caught: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(w, .Some(50_000_000))
+                if caught is .Some(.Some(_)) { vein.stop.Stop.now(.Interrupted) }
+            } else {
+                let _: Option<()> = try std.tasks.sleep(std.time.millis(50))
+            }
+            if deadline > 0 && std.sys.Clock.now() >= deadline { vein.stop.Stop.now(.TimeUp) }
+        }
+        std.tasks.Task.join_ok(move work)
+    }
+    match move watcher {
+        .Some(w) => { let _: Option<()> = try std.sys.Signals.close(move w) }
+        .None => {}
+    }
+    Mutex.into_inner(move shared)
+}

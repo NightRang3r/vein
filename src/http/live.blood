@@ -84,6 +84,8 @@ priv struct State {
     stats: Stats = Stats {}
 }
 
+/// Every target has its own transport, on its own thread. The program makes one before it starts
+/// any thread, so libcurl's global state is set up by then.
 priv fn start(config: Config) -> Mutex<State> needs { Curl, Mem } {
     let _ = Curl.global_init(3)
     let spacing: u64 = if config.rate_limit == 0 { 0 } else { 1_000_000_000 / config.rate_limit }
@@ -95,6 +97,34 @@ priv fn start(config: Config) -> Mutex<State> needs { Curl, Mem } {
         state.slots.push(Slot { easy: Curl.easy_init(), sink })
     }
     Mutex.new(move state)
+}
+
+/// Drops whatever is queued or in flight.
+priv fn abandon(mut s: State) needs { Curl } {
+    s.queue.clear()
+    s.refused.clear()
+    for i in 0..s.slots.len() {
+        if !s.slots[i].active { continue }
+        let _ = Curl.multi_remove(s.multi, s.slots[i].easy)
+        if s.slots[i].headers != 0 { Curl.slist_free(s.slots[i].headers) }
+        s.slots[i].headers = 0
+        s.slots[i].active = false
+    }
+    s.active = 0
+}
+
+/// Closes the connections and gives back the memory.
+priv fn shut(state: Mutex<State>) needs { Curl, Mem } {
+    state.with { mut s =>
+        abandon(mut s)
+        for slot in s.slots {
+            Curl.easy_cleanup(slot.easy)
+            Mem.free(slot.sink)
+        }
+        s.slots = []
+        let _ = Curl.multi_cleanup(s.multi)
+        Mem.free(s.scratch)
+    }
 }
 
 priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
@@ -279,10 +309,11 @@ priv fn reap(mut s: State) -> Option<Response> needs { Curl, Mem } {
     .None
 }
 
-priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem } {
+/// Once the run is to stop, nothing is waited for any more.
+priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem, vein.stop.Stop } {
     if s.refused.pop_front() is .Some(r) { return .Some(r) }
     let until = std.perf.now_ns() + limit_ms * 1_000_000
-    while s.active > 0 || s.queue.len() > 0 {
+    while (s.active > 0 || s.queue.len() > 0) && !vein.stop.requested() {
         fill(mut s)
         let _ = Curl.multi_perform(s.multi, s.scratch + 16)
         if reap(mut s) is .Some(resp) { return .Some(resp) }
@@ -295,8 +326,9 @@ priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem 
     .None
 }
 
-pub layer Http.Live(move config: Config): Http needs { Curl, Mem } {
+pub layer Http.Live(move config: Config): Http needs { Curl, Mem, vein.stop.Stop } {
     let state: Mutex<State> = start(config)
+    defer shut(state)
 
     fn submit(move req: Request) {
         state.with { mut s =>
@@ -329,20 +361,7 @@ pub layer Http.Live(move config: Config): Http needs { Curl, Mem } {
 
     fn pending() -> u64 { state.with { mut s => s.queue.len() + s.active + s.refused.len() } }
 
-    fn clear() {
-        state.with { mut s =>
-            s.queue.clear()
-            s.refused.clear()
-            for i in 0..s.slots.len() {
-                if !s.slots[i].active { continue }
-                let _ = Curl.multi_remove(s.multi, s.slots[i].easy)
-                if s.slots[i].headers != 0 { Curl.slist_free(s.slots[i].headers) }
-                s.slots[i].headers = 0
-                s.slots[i].active = false
-            }
-            s.active = 0
-        }
-    }
+    fn clear() { state.with { mut s => abandon(mut s) } }
 
     fn stats() -> Stats { state.with { mut s => s.stats } }
 }

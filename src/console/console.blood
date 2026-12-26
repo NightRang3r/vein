@@ -26,7 +26,7 @@ pub const DIM: str = "2"
 pub const BRIGHT_GREEN: str = "92"
 pub const BRIGHT_BLUE: str = "94"
 
-pub service Console {
+pub shareable service Console {
     fn log(level: Level, text: str);
     /// A result line on stdout.
     fn result(line: str);
@@ -90,6 +90,14 @@ pub layer Console.Live(config: Config): Console needs { std.sys.Stdio } {
     }
 
     fn paint(code: str, text: str) -> str { paint_if(config.color, code, text) }
+}
+
+/// Puts the target's name in front of log lines when several are scanned at once.
+pub layer Console.Tagged(move tag: str): Console needs { Console } {
+    fn log(level: Level, text: str) { Console.log(level, if tag.is_empty() { text.clone() } else { "[$tag] $text" }) }
+    fn result(line: str) { Console.result(line) }
+    fn note(text: str) { Console.note(text) }
+    fn paint(code: str, text: str) -> str { Console.paint(code, text) }
 }
 
 pub fn status_color(status: u64) -> str {

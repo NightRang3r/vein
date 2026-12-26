@@ -10,8 +10,6 @@ pub struct Plan {
     pub ai: Option<vein.ai.Client>
     pub excluded: vein.target.Excluded
     pub template: Template
-    /// Clock reading at which to stop, 0 for never.
-    pub deadline: u64
     /// Targets an earlier run left unfinished.
     pub resumed: Vec<vein.scan.Saved>
 }
@@ -21,32 +19,14 @@ pub struct Outcome {
     pub reached: bool = true
     /// Set when the target wasn't finished.
     pub saved: Option<vein.scan.Saved> = .None
-    /// Whether the user or the time limit ended the whole run.
-    pub over: bool = false
 }
 
-const INTERRUPTED: str = "interrupted"
-const OUT_OF_TIME: str = "the time limit is up"
-
-/// Runs the engine until it's done, Ctrl+C is pressed or time is up. Signals are only taken over
-/// here, so everywhere else Ctrl+C ends the program at once as usual.
-priv fn drive(mut engine: vein.scan.Engine, deadline: u64) needs {
-    vein.http.Http, vein.console.Console, vein.scan.Sink, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Signals
+/// Runs the engine until it's done or the whole run is to stop.
+priv fn drive(mut engine: vein.scan.Engine) needs {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs
 } {
-    match try std.sys.Signals.open([.Int, .Term, .Hup]) {
-        .Ok(watcher) => {
-            while engine.step() {
-                let caught: Option<Option<std.sys.Signal>> = try std.sys.Signals.try_recv(watcher)
-                if caught is .Some(.Some(_)) { engine.stop(INTERRUPTED) }
-                if deadline > 0 && std.sys.Clock.now() >= deadline { engine.stop(OUT_OF_TIME) }
-            }
-            let _: Option<()> = try std.sys.Signals.close(move watcher)
-        }
-        .Err(_) => {
-            while engine.step() {
-                if deadline > 0 && std.sys.Clock.now() >= deadline { engine.stop(OUT_OF_TIME) }
-            }
-        }
+    while engine.step() {
+        if vein.stop.requested() { engine.stop(vein.stop.Stop.why().text()) }
     }
 }
 
@@ -116,14 +96,14 @@ priv fn describe(p: vein.fingerprint.Profile) needs { vein.console.Console } {
     if !p.paths.is_empty() { vein.console.info("The target mentions ${p.paths.len()} paths") }
 }
 
-priv fn ask(c: vein.ai.Client, t: vein.target.Target, p: vein.fingerprint.Profile, findings: Vec<vein.scan.Finding>, sources: Vec<vein.wordlist.Source>, count: u64) -> Vec<str> needs { vein.http.Http, vein.console.Console } {
+priv fn ask(c: vein.ai.Client, t: vein.target.Target, p: vein.fingerprint.Profile, findings: Vec<vein.scan.Finding>, sources: Vec<vein.wordlist.Source>, count: u64) -> Vec<str> needs { vein.http.Http, vein.console.Console, vein.stop.Stop } {
     vein.console.info("Generating paths with ${c.provider.id} (${c.provider.model})")
     let found = [vein.ai.Found { path: f.path.clone(), status: f.status, title: f.title.clone() } for f in findings]
     let used = [s.name.clone() for s in sources]
     match try vein.ai.generate(c, t, p, found, used, count) {
         .Ok(paths) => paths,
         .Err(e) => {
-            vein.console.warn("AI generation failed: ${e.why}")
+            if !vein.stop.requested() { vein.console.warn("AI generation failed: ${e.why}") }
             []
         }
     }
@@ -154,7 +134,7 @@ priv fn unwanted(pages: Vec<str>, t: vein.target.Target) -> Vec<vein.scan.Sample
 }
 
 pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
-    vein.http.Http, vein.console.Console, vein.scan.Sink, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Signals
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Halt } {
     let o = plan.options.clone()
     let board = vein.fingerprint.Board.new(plan.signatures.clone()).with_wappalyzer(plan.wappalyzer.clone())
@@ -165,6 +145,7 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
     } else {
         vein.console.info("Fingerprinting ${t.root()}")
         profile = vein.fingerprint.run(t, mut board, o.fp_level)
+        if vein.stop.requested() { return Outcome { reached: false } }
         if !profile.error.is_empty() {
             vein.console.error("Could not connect to ${t.root()}: ${profile.error}")
             return Outcome { reached: false }
@@ -219,19 +200,18 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
         engine.resume(s)
     }
     for s in sources { engine.add(s) }
-    drive(mut engine, plan.deadline)
+    drive(mut engine)
     if plan.ai is .Some(client) {
         for round in 2..o.ai_rounds + 1 {
             if !engine.stopped.is_empty() || engine.findings.is_empty() { break }
             let words = ask(client, t, engine.profile, engine.findings, engine.sources, o.ai_count)
             if words.is_empty() { break }
             engine.add(ai_source(words, round))
-            drive(mut engine, plan.deadline)
+            drive(mut engine)
         }
     }
     if engine.stopped.is_empty() { return Outcome { found: engine.findings.len() } }
-    let over = engine.stopped == INTERRUPTED || engine.stopped == OUT_OF_TIME
     let line = "Stopped scanning ${t.host}: ${engine.stopped}"
-    if over { vein.console.warn(line) } else { vein.console.error(line) }
-    Outcome { found: engine.findings.len(), saved: .Some(engine.saved()), over }
+    if vein.stop.requested() { vein.console.warn(line) } else { vein.console.error(line) }
+    Outcome { found: engine.findings.len(), saved: .Some(engine.saved()) }
 }

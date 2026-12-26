@@ -86,3 +86,18 @@ test "a saved request fills in what the flags leave open" {
         }
     }
 }
+
+test "targets on one host stay together" {
+    let all = [vein.target.parse(t)? for t in ["a.com", "b.com", "https://a.com:8443/x", "www.A.com", "[::1]:80"]]
+    let groups = [[t.host.clone() for t in g] for g in by_host(all)]
+    assert groups.len() == 3 && groups[0] == ["a.com", "a.com:8443", "www.a.com"] && groups[1] == ["b.com"]
+}
+
+test "the first reason to stop stays" {
+    provide { vein.stop.Stop.Live } {
+        assert !vein.stop.requested()
+        vein.stop.Stop.now(.TimeUp)
+        vein.stop.Stop.now(.Interrupted)
+        assert vein.stop.Stop.why() == .TimeUp && vein.stop.Stop.why().text() == "the time limit is up"
+    }
+}

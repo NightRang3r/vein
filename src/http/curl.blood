@@ -6,16 +6,18 @@
 /// the first stack word, so each ABI finds it where it looks and ignores the rest.
 namespace vein.http
 
-pub extern service Curl {
+pub shareable extern service Curl {
     fn global_init(flags: i64) -> i32 = "curl_global_init";
     fn easy_init() -> u64 = "curl_easy_init";
     fn easy_setopt(h: u64, opt: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, v: u64) -> i32 = "curl_easy_setopt";
     fn easy_getinfo(h: u64, opt: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, v: u64) -> i32 = "curl_easy_getinfo";
+    fn easy_cleanup(h: u64) = "curl_easy_cleanup";
     fn easy_reset(h: u64) = "curl_easy_reset";
     fn easy_strerror(code: i32) -> u64 = "curl_easy_strerror";
     fn slist_append(list: u64, text: u64) -> u64 = "curl_slist_append";
     fn slist_free(list: u64) = "curl_slist_free_all";
     fn multi_init() -> u64 = "curl_multi_init";
+    fn multi_cleanup(m: u64) -> i32 = "curl_multi_cleanup";
     fn multi_add(m: u64, h: u64) -> i32 = "curl_multi_add_handle";
     fn multi_remove(m: u64, h: u64) -> i32 = "curl_multi_remove_handle";
     fn multi_perform(m: u64, running: u64) -> i32 = "curl_multi_perform";
@@ -26,8 +28,9 @@ pub extern service Curl {
 }
 
 /// Raw C memory. `memcpy` in three shapes covers every read and write this slice needs.
-pub extern service Mem {
+pub shareable extern service Mem {
     fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    fn free(at: u64) = "free";
     fn copy(dst: u64, src: u64, len: u64) -> u64 = "memcpy";
     fn load(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy";
     fn load_words(@ptr mut dst: [u64], src: u64, len: u64) -> u64 = "memcpy";

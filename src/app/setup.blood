@@ -39,7 +39,7 @@ pub fn library_dir(o: vein.cli.Options) -> str needs { std.sys.Env } {
 
 /// Installs and updates downloads, and fetches SecLists files named with `-w seclists/<path>`.
 pub fn prepare_library(o: vein.cli.Options, dir: str) needs {
-    vein.http.Curl, vein.http.Mem, vein.console.Console, std.sys.Fs, std.sys.Clock
+    vein.http.Curl, vein.http.Mem, vein.console.Console, vein.stop.Stop, std.sys.Fs, std.sys.Clock
 } fails { Halt } {
     let config = vein.http.Config { concurrency: 8, rate_limit: 0, retries: 2, max_body: 33_554_432 }
     let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
