@@ -432,11 +432,11 @@ priv fn redirect(to: str) -> vein.http.Response { vein.http.Response { status: 3
 
 test "servers that drop endings are asked for the shorter address" {
     assert drops_ending("/a.html", "/a") && drops_ending("/a/index", "/a/") && drops_ending("/a/index.php", "/a") && drops_ending("/index", "/")
-    assert !drops_ending("/a", "/a/") && !drops_ending("/a.zip", "/a") && !drops_ending("/a.html", "/login") && !drops_ending("/a.html", "")
-    let site = vein.http.Site {}.with("/admin.html", redirect("/admin")).with("/admin", json(200, "in")).with("/shop.html", redirect("/shop")).with("/index.html", redirect("/"))
+    assert drops_ending("/a/", "/a") && !drops_ending("/a/", "/a/") && !drops_ending("/a", "/a/") && !drops_ending("/a.zip", "/a") && !drops_ending("/a.html", "/login") && !drops_ending("/a.html", "")
+    let site = vein.http.Site {}.with("/admin.html", redirect("/admin")).with("/admin", json(200, "in")).with("/shop.html", redirect("/shop")).with("/index.html", redirect("/")).with("/admin/", redirect("/admin"))
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
         let e = engine(options()?)?
-        e.add(list(["admin.html", "shop.html", "index.html"]))
+        e.add(list(["admin.html", "shop.html", "index.html", "admin/"]))
         e.run()
         assert found(e) == ["/admin"]
     }
