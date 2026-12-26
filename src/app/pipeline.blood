@@ -142,6 +142,17 @@ priv fn show_sources(sources: Vec<vein.wordlist.Source>, extensions: Vec<str>, r
     if seconds >= 60 { vein.console.info("About $total requests, ${seconds / 60 + 1} minutes at $rate per second. Best matches go first, -max-words cuts the rest") }
 }
 
+/// Reads the pages whose look-alikes the user doesn't want to see.
+priv fn unwanted(pages: Vec<str>, t: vein.target.Target) -> Vec<vein.scan.Sample> needs { vein.http.Http, vein.console.Console } {
+    let out: Vec<vein.scan.Sample> = []
+    for page in pages {
+        let url = if page.contains("://") { page.clone() } else if page.starts_with("/") { t.at(page) } else { "${t.root()}$page" }
+        let r = vein.http.fetch(vein.http.Request.get(url))
+        if r.ok() { out.push(vein.scan.Sample.of(r.body)) } else { vein.console.warn("Could not read $url for -filter-similar: ${r.error}") }
+    }
+    out
+}
+
 pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
     vein.http.Http, vein.console.Console, vein.scan.Sink, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Signals
 } fails { Halt } {
@@ -196,8 +207,10 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
     }
     show_sources(sources, o.extensions, o.rate_limit, plan.template.probe.methods.len())
 
+    let rules = plan.rules.clone()
+    rules.not_like = unwanted(o.filter_similar, t)
     let engine = vein.scan.Engine.new(t, move profile, move board, plan.lists, vein.scan.Options {
-        rules: plan.rules.clone(), calibrate: o.calibrate, adaptive: o.adaptive, mutations: o.mutations,
+        rules, calibrate: o.calibrate, adaptive: o.adaptive, mutations: o.mutations,
         recursive: o.recursive, depth: o.depth, max_words: o.max_words, max_errors: o.max_host_error,
         window: o.concurrency * 2, keep_session: carries_session(o.headers), excluded: plan.excluded.clone(), probe: plan.template.probe.clone(),
     })

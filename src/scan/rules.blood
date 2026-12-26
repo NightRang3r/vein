@@ -39,11 +39,31 @@ pub struct Rules {
     pub body_codes: Vec<Range> = []
     pub lengths: Vec<Range> = []
     pub words: Vec<Range> = []
+    pub lines: Vec<Range> = []
     pub text: str = ""
+    /// Looked for in the headers and the body.
+    pub pattern: Option<regex.Matcher> = .None
     pub not_codes: Vec<Range> = []
     pub not_lengths: Vec<Range> = []
     pub not_words: Vec<Range> = []
+    pub not_lines: Vec<Range> = []
     pub not_text: str = ""
+    pub not_pattern: Option<regex.Matcher> = .None
+    pub not_like: Vec<Sample> = []
+}
+
+pub struct BadRegex { pub text: str }
+
+/// An empty text is no pattern.
+pub fn pattern(text: str) -> Option<regex.Matcher> fails { BadRegex } {
+    if text.is_empty() { return .None }
+    let compiled: Option<regex.Matcher> = try regex.Matcher.compile(text, regex.CompileOptions { budget: .Runtime })
+    if compiled.is_none() { fail BadRegex { text: text.clone() } }
+    compiled
+}
+
+priv fn matches(m: regex.Matcher, r: vein.http.Response) -> bool {
+    regex.is_match(m, r.body) || r.headers.any({ h => regex.is_match(m, "${h.name}: ${h.value}") })
 }
 
 /// Whether the status alone makes a response worth looking at.
@@ -52,10 +72,17 @@ pub fn Rules.candidate(r: Rules, status: u64, method: str) -> bool {
     wanted && !within(r.not_codes, status)
 }
 
-pub fn Rules.shows(r: Rules, f: Finding, body: str) -> bool {
-    if !r.candidate(f.status, f.method) || within(r.not_lengths, f.length) || within(r.not_words, f.words) { return false }
-    if !r.not_text.is_empty() && body.contains(r.not_text) { return false }
+pub fn Rules.shows(r: Rules, f: Finding, reply: vein.http.Response) -> bool {
+    if !r.candidate(f.status, f.method) || within(r.not_lengths, f.length) || within(r.not_words, f.words) || within(r.not_lines, f.lines) { return false }
+    if !r.not_text.is_empty() && reply.body.contains(r.not_text) { return false }
+    if r.not_pattern is .Some(m) && matches(m, reply) { return false }
+    if !r.not_like.is_empty() {
+        let mine = Sample.of(reply.body)
+        if r.not_like.any({ s => s.resembles(mine) }) { return false }
+    }
     if !r.lengths.is_empty() && !within(r.lengths, f.length) { return false }
     if !r.words.is_empty() && !within(r.words, f.words) { return false }
-    r.text.is_empty() || body.contains(r.text)
+    if !r.lines.is_empty() && !within(r.lines, f.lines) { return false }
+    if r.pattern is .Some(m) && !matches(m, reply) { return false }
+    r.text.is_empty() || reply.body.contains(r.text)
 }

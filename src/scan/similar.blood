@@ -1,0 +1,36 @@
+/// Recognizing pages that are nearly the same as one the user doesn't want to see.
+namespace vein.scan
+
+/// Share of words two pages must have in common, in percent.
+const SIMILAR: u64 = 90
+
+/// The words of a page as sorted hashes, repeats included.
+pub struct Sample { priv words: Vec<u64> }
+
+pub fn Sample.of(body: str) -> Sample {
+    let words: Vec<u64> = []
+    let start: u64 = 0
+    let bytes = std.bytes.of_str(body)
+    for i in 0..bytes.len() + 1 {
+        // Markup counts as separators too, so a changed attribute costs one word and not a line.
+        let inside = i < bytes.len() && (std.text.is_ascii_alnum(bytes[i]) || bytes[i] >= 128)
+        if inside { continue }
+        if i > start { words.push(std.hash.fnv1a(bytes[start..i])) }
+        start = i + 1
+    }
+    words.sort()
+    Sample { words }
+}
+
+/// Whether the pages share nine words in ten. Two empty pages are the same, too.
+pub fn Sample.resembles(a: Sample, b: Sample) -> bool {
+    let (i, j, common): (u64, u64, u64) = (0, 0, 0)
+    while i < a.words.len() && j < b.words.len() {
+        if a.words[i] == b.words[j] {
+            common += 1
+            i += 1
+            j += 1
+        } else if a.words[i] < b.words[j] { i += 1 } else { j += 1 }
+    }
+    common * 200 >= (a.words.len() + b.words.len()) * SIMILAR
+}

@@ -332,3 +332,55 @@ test "recursion enters api paths without a trailing slash" {
         assert found(flat) == ["/api"]
     }
 }
+
+test "dropped connections are waited out like a block" {
+    let site = vein.http.Site { block_from: 100, block_to: 142, block: vein.http.Response { error: "Timeout was reached" } }
+    for i in 0u64..40 { site = site.page("/p${i * 10}", 200, "x ".repeat(i + 1)) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        let e = engine(o)?
+        e.add(list(numbered(400)))
+        e.run()
+        assert e.stopped == "" && e.findings.len() == 40 && e.saved().done.len() >= 360
+    }
+}
+
+test "a host that goes away for good ends the scan with everything still open" {
+    let site = vein.http.Site { block_from: 100, block_to: 100_000, block: vein.http.Response { error: "Timeout was reached" } }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(numbered(2000)))
+        e.run()
+        assert e.stopped.contains("no longer answers") && vein.http.Http.stats().requests < 300
+        let done = e.saved().done.len()
+        assert done > 60 && done < 100
+    }
+}
+
+test "single paths that break the connection don't stop a healthy target" {
+    let site = vein.http.Site {}.page("/p99", 200, "last")
+    for i in 0u64..60 { site = site.with("/p$i", vein.http.Response { error: "Empty reply" }) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(numbered(100)))
+        e.run()
+        assert e.stopped == "" && found(e) == ["/p99"]
+        assert vein.http.Http.stats().requests < 130
+    }
+}
+
+test "filters on lines, patterns and similar pages" {
+    let page = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"
+    let a = Sample.of(page)
+    assert a.resembles(Sample.of("<p>$page</p>")) && !a.resembles(Sample.of("alpha beta gamma and something else")) && !a.resembles(Sample.of(""))
+    let f = Finding { url: "", path: "/x", status: 200, length: 5, words: 1, lines: 3, content_type: "", title: "", location: "", source: "", elapsed_ms: 1 }
+    let reply = html(200, page)
+    let all = Rules { codes: ranges("200")? }
+    assert all.shows(f, reply)
+    assert Rules { lines: ranges("3")?, ..all.clone() }.shows(f, reply) && !Rules { lines: ranges("4")?, ..all.clone() }.shows(f, reply) && !Rules { not_lines: ranges("1-3")?, ..all.clone() }.shows(f, reply)
+    assert Rules { pattern: pattern("be[t]a")?, ..all.clone() }.shows(f, reply) && !Rules { pattern: pattern("^nope")?, ..all.clone() }.shows(f, reply)
+    assert !Rules { not_pattern: pattern("content-type: text/h.*")?, ..all.clone() }.shows(f, reply)
+    assert !Rules { not_like: [a.clone()], ..all.clone() }.shows(f, reply)
+    assert (try pattern("(")).is_err() && pattern("")?.is_none()
+}

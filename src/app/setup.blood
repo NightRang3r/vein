@@ -14,17 +14,21 @@ pub struct Halt { pub why: str }
 
 pub fn halt(why: str) -> Halt { Halt { why: why.clone() } }
 
-pub fn rules(o: vein.cli.Options, probe: vein.request.Probe) -> vein.scan.Rules fails { vein.scan.BadRange } {
+pub fn rules(o: vein.cli.Options, probe: vein.request.Probe) -> vein.scan.Rules fails { vein.scan.BadRange, vein.scan.BadRegex } {
     vein.scan.Rules {
         codes: vein.scan.ranges(if o.match_code.is_empty() { vein.scan.DEFAULT_CODES } else { o.match_code })?,
         body_codes: vein.scan.ranges(if o.match_code.is_empty() && probe.writes() { vein.scan.BODY_CODES } else { "" })?,
         lengths: vein.scan.ranges(o.match_length)?,
         words: vein.scan.ranges(o.match_words)?,
+        lines: vein.scan.ranges(o.match_lines)?,
         text: o.match_string.clone(),
+        pattern: vein.scan.pattern(o.match_regex)?,
         not_codes: vein.scan.ranges(o.filter_code)?,
         not_lengths: vein.scan.ranges(o.filter_length)?,
         not_words: vein.scan.ranges(o.filter_words)?,
+        not_lines: vein.scan.ranges(o.filter_lines)?,
         not_text: o.filter_string.clone(),
+        not_pattern: vein.scan.pattern(o.filter_regex)?,
     }
 }
 

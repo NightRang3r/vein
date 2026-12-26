@@ -37,9 +37,9 @@ priv fn work(asked: vein.cli.Options) needs {
         let bare = vein.text.before(id, ":").lower()
         if !signatures.any({ s => s.id == bare }) && !wappalyzer.apps.any({ a => vein.wappalyzer.id_of(a.name) == bare }) { fail halt("unknown technology \"$bare\", see -tech-list") }
     }
-    let rules = match try rules(o, template.probe) {
-        .Ok(r) => r,
-        .Err(bad) => { fail halt("invalid range \"${bad.text}\", expected something like 200,300-399") }
+    let rules = try { rules(o, template.probe)? } catch {
+        vein.scan.BadRange { text } => { fail halt("invalid range \"$text\", expected something like 200,300-399") }
+        vein.scan.BadRegex { text } => { fail halt("\"$text\" is not a regex vein can run") }
     }
     let ai: Option<vein.ai.Client> = .None
     if o.ai {

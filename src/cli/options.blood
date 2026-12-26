@@ -33,11 +33,16 @@ pub struct Options {
     pub match_code: str
     pub match_length: str
     pub match_words: str
+    pub match_lines: str
     pub match_string: str
+    pub match_regex: str
     pub filter_code: str
     pub filter_length: str
     pub filter_words: str
+    pub filter_lines: str
     pub filter_string: str
+    pub filter_regex: str
+    pub filter_similar: Vec<str>
     pub calibrate: bool
     pub recursive: bool
     pub depth: u64
@@ -104,11 +109,16 @@ pub fn Options.from(v: Values) -> Options {
         match_code: v.text("match-code"),
         match_length: v.text("match-length"),
         match_words: v.text("match-word-count"),
+        match_lines: v.text("match-line-count"),
         match_string: v.text("match-string"),
+        match_regex: v.text("match-regex"),
         filter_code: v.text("filter-code"),
         filter_length: v.text("filter-length"),
         filter_words: v.text("filter-word-count"),
+        filter_lines: v.text("filter-line-count"),
         filter_string: v.text("filter-string"),
+        filter_regex: v.text("filter-regex"),
+        filter_similar: v.list("filter-similar"),
         calibrate: !v.on("no-auto-calibration"),
         recursive: v.on("recursive"),
         depth: v.number("depth"),

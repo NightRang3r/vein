@@ -306,6 +306,11 @@ priv fn Engine.control(mut e: Engine) needs { vein.http.Http, vein.console.Conso
 
 /// Stops sending until the control requests are answered.
 priv fn Engine.check(mut e: Engine) needs { vein.http.Http, vein.console.Console, std.sys.Random } {
+    if !e.watch.answered && !e.watch.held.is_empty() {
+        // A host that never answered won't start now.
+        e.stop("${e.errors} errors in a row, last one: ${e.watch.held[e.watch.held.len() - 1].reply.error}")
+        return
+    }
     if e.watch.phase != .Normal || e.watch.waiting > 0 { return }
     e.watch.phase = .Checking
     e.control()
@@ -323,11 +328,15 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         return
     }
     let problem = e.watch.problem(job.control, r)
-    if !problem.is_empty() { e.watch.wrong = problem }
+    if !problem.is_empty() {
+        e.watch.wrong = problem
+        e.watch.silent = !r.ok()
+    }
     if e.watch.waiting > 0 { return }
     let held = e.watch.held.clone()
     e.watch.held = []
     e.watch.streak = 0
+    e.errors = 0
     if e.watch.wrong.is_empty() && e.watch.phase == .Checking {
         e.watch.phase = .Normal
         e.watch.limit = std.num.min(e.watch.limit * 2, MAX_STREAK)
@@ -342,7 +351,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         return
     }
     if e.watch.strikes >= PAUSES.len() {
-        e.stopped = "it blocks every request (${e.watch.wrong})"
+        e.stopped = if e.watch.silent { "it no longer answers (${e.watch.wrong})" } else { "it blocks every request (${e.watch.wrong})" }
         return
     }
     let pause = PAUSES[e.watch.strikes]
@@ -351,7 +360,8 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
     // Trying in vain says nothing about the pace, so only a new block lowers it.
     let again = e.watch.phase == .Paused
     e.watch.phase = .Paused
-    vein.console.warn("${e.target.host} ${if again { "still blocks" } else { "started blocking" }} requests (${e.watch.wrong}), trying again in $pause seconds")
+    let state = if e.watch.silent { if again { "still doesn't answer" } else { "stopped answering" } } else if again { "still blocks requests" } else { "started blocking requests" }
+    vein.console.warn("${e.target.host} $state (${e.watch.wrong}), trying again in $pause seconds")
     e.watch.rate = vein.http.Http.hold(pause * 1000, !again)
     e.control()
 }
@@ -360,14 +370,18 @@ priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.h
     let .Some(job) = e.flight.remove(r.tag) else { return }
     if r.ok() {
         e.errors = 0
+        e.watch.answered = true
     } else {
         e.errors += 1
         vein.console.verbose("${e.target.at(job.path)}: ${r.error}")
-        if e.options.max_errors > 0 && e.errors >= e.options.max_errors { e.stop("${e.errors} errors in a row, last one: ${r.error}") }
-        if job.key.is_empty() && job.control == .None { e.open.push(job.path.clone()) }
     }
     if job.control != .None {
         e.controlled(job, r)
+        return
+    }
+    if !r.ok() && r.error != vein.http.EXCLUDED {
+        e.watch.held.push(Held { tag: r.tag, job, reply: r })
+        if e.options.max_errors > 0 && e.errors >= e.options.max_errors { e.check() }
         return
     }
     let suspicious = e.watch.note(r.tag, r)
@@ -387,6 +401,7 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         if r.status == 200 && vein.fingerprint.is_listing(page) { let _ = e.listings.insert(job.path.clone()) }
         if e.options.recursive { e.descend(job, job.path) }
     }
+    if !r.ok() { e.open.push(job.path.clone()) }
     if !r.ok() || !e.options.rules.candidate(r.status, job.method) { return }
     if !e.options.calibrate {
         e.accept(job, r)
@@ -530,7 +545,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     if index && e.listings.insert(job.path.clone()) { vein.console.verbose("${f.url} is a directory listing") }
     // Scripts found through links are read for endpoints, not reported.
     let quiet = job.source == "linked" && job.path.ends_with(".js")
-    if !quiet && e.options.rules.shows(f, r.body) {
+    if !quiet && e.options.rules.shows(f, r) {
         if !e.known.contains("${f.method} ${f.path}") { Sink.found(e.target.host, f) }
         e.findings.push(f.clone())
         e.progress.found += 1

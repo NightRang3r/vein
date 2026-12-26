@@ -2,7 +2,7 @@
 ///
 /// A block looks like a row of equal, unusual answers. So does a protected directory, which is why
 /// two control requests decide: the front page and a made-up name, compared with how they answered
-/// at the start. Unusual answers are held back until later ones look normal, so block pages are
+/// at the start. Rows of dropped connections are checked the same way. Unusual answers are held back until later ones look normal, so block pages are
 /// never taken for findings and the paths they swallowed are asked for again.
 namespace vein.scan
 
@@ -26,6 +26,8 @@ struct Held { job: Job, reply: vein.http.Response, tag: u64 }
 
 struct Watch {
     started: bool = false
+    /// Whether the target answered anything since.
+    answered: bool = false
     phase: Phase = .Normal
     /// Statuses of the control requests at the start, 0 when unknown.
     front: u64 = 0
@@ -33,6 +35,8 @@ struct Watch {
     /// Control requests still to be answered, and what was wrong with the answers so far.
     waiting: u64 = 0
     wrong: str = ""
+    /// Whether the last check got no answer at all, rather than a wrong one.
+    silent: bool = false
     streak: u64 = 0
     last: u64 = 0
     limit: u64 = STREAK
