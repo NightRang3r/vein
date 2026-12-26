@@ -419,7 +419,7 @@ rails | Ruby on Rails | framework | ruby
   92 body rails-ujs
   85 error The page you were looking for doesn't exist (404)
   90 error Action Controller: Exception caught
-  60 header x-request-id
+  30 header x-request-id
 
 express | Express | framework | node
   95 header x-powered-by Express
@@ -441,6 +441,7 @@ nestjs | NestJS | framework | node
 spring | Spring Boot | framework | java
   95 error Whitelabel Error Page
   88 error "status":404,"error":"Not Found","path":
+  88 error "status":404,"error":"Not Found","message":"No message available","path":
   88 favicon 116323821
   95 probe /actuator "_links"
   88 probe /actuator/health "status"
