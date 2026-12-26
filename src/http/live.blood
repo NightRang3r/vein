@@ -77,6 +77,8 @@ priv struct State {
     /// The spacing the user asked for, and answers since the target last complained.
     usual_ns: u64 = 0
     calm: u64 = 0
+    /// When the pace was last lowered.
+    slowed_ns: u64 = 0
     /// When the current pace began, and the requests sent by then.
     mark_ns: u64 = 0
     mark_requests: u64 = 0
@@ -283,7 +285,11 @@ priv fn back_off(mut s: State, req: Request, resp: Response) -> bool {
     let asked = std.num.parse_u64(resp.header("retry-after")) ?? 1
     let wait_ns = std.num.clamp(asked, 1, 30) * 1_000_000_000
     s.next_ns = std.num.max(s.next_ns, std.perf.now_ns() + wait_ns)
-    s.spacing_ns = std.num.clamp(s.spacing_ns * 2, 5_000_000, 1_000_000_000)
+    // Requests that were under way when the pace dropped are refused together, and count once.
+    if std.perf.now_ns() >= s.slowed_ns + resp.elapsed_ms * 1_000_000 {
+        s.spacing_ns = std.num.clamp(s.spacing_ns * 2, 5_000_000, 1_000_000_000)
+        s.slowed_ns = std.perf.now_ns()
+    }
     s.queue.push_front(Request { attempt: req.attempt + 1, ..req.clone() })
     true
 }

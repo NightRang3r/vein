@@ -441,3 +441,13 @@ test "servers that drop endings are asked for the shorter address" {
         assert found(e) == ["/admin"]
     }
 }
+
+test "a path refused for the pace is asked for again" {
+    let site = vein.http.Site { block_from: 3, block_to: 4, block: vein.http.Response { status: 429, body: "slow" } }.with("/admin", json(200, "in"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["admin", "b", "c", "d"]))
+        e.run()
+        assert found(e) == ["/admin"]
+    }
+}

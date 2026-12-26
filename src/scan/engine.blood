@@ -53,6 +53,8 @@ struct Job {
     control: Control = .None
     /// The directory behind a redirect: its lists wait until it's clear that it has no index.
     enter: bool = false
+    /// Asked a second time after the target refused it for its pace.
+    again: bool = false
 }
 
 /// A finding's path and shape, for spotting routes that match by prefix.
@@ -392,6 +394,11 @@ priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.h
 
 /// Deals with an answer that is known to come from the application.
 priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    // Refused for coming too fast, which says nothing about the path.
+    if r.status == 429 && !job.again && !e.options.rules.candidate(429, job.method) {
+        e.redo.push_back(Job { again: true, ..job.clone() })
+        return
+    }
     if !job.key.is_empty() {
         e.calibrated(job, r)
         return
@@ -673,7 +680,7 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
     if page.status < 300 {
         for p in vein.fingerprint.html_links(e.target, page) { paths.push(p.clone()) }
         if f.content_type.contains("html") || f.content_type.contains("javascript") {
-            for p in vein.fingerprint.script_paths(page.body) { paths.push(p.clone()) }
+            for p in vein.fingerprint.script_paths(e.target, page.body) { paths.push(p.clone()) }
         }
         if f.content_type.contains("json") {
             for p in vein.fingerprint.described_paths(e.target, job.path, page.body) {

@@ -25,3 +25,11 @@ test "content_type drops parameters" {
     let r = Response { headers: [Header { name: "content-type", value: "Text/HTML; charset=utf-8" }] }
     assert r.content_type() == "text/html"
 }
+
+test "requests refused together slow the pace once" {
+    let s = State { config: Config {}, spacing_ns: 100_000_000, usual_ns: 100_000_000 }
+    let no = Response { status: 429, elapsed_ms: 50 }
+    for _ in 0u64..3 { assert back_off(mut s, Request.get("http://a/x"), no) }
+    assert s.spacing_ns == 200_000_000 && s.stats.throttled == 3 && s.queue.len() == 3
+    assert !back_off(mut s, Request { attempt: MAX_THROTTLE_RETRIES, ..Request.get("http://a/x") }, no)
+}
