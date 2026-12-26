@@ -1,0 +1,44 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-amd64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: macos-15, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version in the code
+        run: grep -q "\"${GITHUB_REF_NAME}\"" src/cli/banner.blood
+      - uses: ./.github/actions/blood
+      - run: blood test
+      - run: blood build -o vein
+        env:
+          BLOOD_CPU: ${{ matrix.name == 'linux-arm64' && 'generic' || '' }}
+      - run: tar czf "vein-${GITHUB_REF_NAME#v}-${{ matrix.name }}.tar.gz" vein README.md LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: vein-*.tar.gz
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum vein-*.tar.gz > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" vein-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -6,9 +6,10 @@ Only scan systems you are allowed to test.
 
 ## Build
 
-Needs the `blood` toolchain and libcurl (part of macOS, `libcurl4-openssl-dev` on Debian).
+Needs the `blood` toolchain 0.0.23, clang 16 or newer, and libcurl (part of macOS, `libcurl4-openssl-dev` on Debian and Ubuntu). Runs on macOS and Linux.
 
 ```sh
+blood pkg fetch
 blood build -o bin/vein
 ```
 
@@ -18,7 +19,7 @@ blood build -o bin/vein
 vein -u https://example.com                    # fingerprint, pick lists, scan
 vein -u example.com -fpo                       # fingerprint only
 vein -u example.com -wo > words.txt            # only write the wordlist it would use
-vein -l targets.txt -j -o found.jsonl -silent  # many targets, JSON lines
+vein -l targets.txt -j -o found.jsonl -silent  # many targets, 10 at a time, JSON lines
 cat targets.txt | vein -rl 50 -r -d 2          # recursive, 50 requests per second
 vein -u example.com -t laravel -e php          # tell it what you already know
 vein -u example.com -w my.txt,wordpress        # your lists, plus paths the site mentions (-na for lists only)
@@ -52,15 +53,25 @@ vein -rr login.txt -u https://staging.example.com/api/   # same, somewhere else
 
 vein sends the methods you name to every path it tries. PUT, PATCH and DELETE, and often POST, can change data on the target.
 
+## Many targets
+
+`-l` scans 10 targets side by side, `-bs` changes that. Each one has its own pace: `-rl` and `-c` count per target, so 10 targets at the default 150 requests per second make up to 1,500 in total. Targets on the same host, whatever the port or `www.`, never run at the same time.
+
+## Matchers and filters
+
+`-mc`, `-ml`, `-mwc`, `-mlc`, `-ms` and `-mr` pick results by status, length, words, lines, text and regex. `-fc`, `-fl`, `-fwc`, `-flc`, `-fs` and `-fe` hide them the same way. Regexes see headers and body. `-fsim /some/page` hides everything that shares nine words in ten with that page. Hidden results are still read for links.
+
 ## Recursion
 
-`-r` scans every directory it finds, down to `-d` levels. That includes paths like `/api`, `/v2` or `/admin` that answer without a trailing slash. Below those only words that could be routes are tried, without file names and backups, about 6,000 with all lists. Below a single API resource like `/api/users` it's 50 common names. Your own `-w` lists are used as they are, and only below the first kind.
+`-r` scans every directory it finds, down to `-d` levels. Lists written for one product, like WordPress, are only tried at its root. That includes paths like `/api`, `/v2` or `/admin` that answer without a trailing slash. Below those only words that could be routes are tried, without file names and backups, about 6,000 with all lists. Below a single API resource like `/api/users` it's 50 common names. Your own `-w` lists are used as they are, and only below the first kind.
 
 ## Stopping, resuming and blocks
 
-Ctrl+C or `-mt` saves the progress and prints the file. Run the same command with `-resume <file>` to continue: finished paths are skipped, findings are read again so their links and technologies count, and `-o` is added to. The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done. During fingerprinting Ctrl+C quits right away.
+Ctrl+C or `-mt` saves the progress and prints the file. Run the same command with `-resume <file>` to continue: finished paths are skipped, findings are read again so their links and technologies count, and `-o` is added to. The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done.
 
 When a target starts answering everything with the same odd status, vein asks for the front page and a made-up name again. If those changed too, it is a block: vein pauses for 10, 30, 60, then 120 seconds, continues at half the pace when the target recovers, and asks again for what the block swallowed. Otherwise it stops and saves the progress. Block pages never count as findings. A block that answers with the target's usual not-found status can't be told apart.
+
+The same happens when connections are dropped: after `-mhe` errors in a row (30), vein checks whether the host still answers, waits if it doesn't, and asks again for what got lost.
 
 `-ep` takes paths, which cover everything below them, and regexes. It holds for every request to the target, fingerprinting included.
 
@@ -97,7 +108,7 @@ Downloads follow `https_proxy`, not `-proxy`, which is for the target.
 3. **Scan and adapt**
    - Anything that looks like a hit is compared with made-up names of the same kind in the same directory, so soft 404s, single-page apps and login walls stay out.
    - Directory listings are read to the bottom. With `-r`, no names are guessed inside them.
-   - Hits are read again: links are followed, words they use are tried as paths, backup names are tried, and a newly recognized technology adds its lists in the directory where it was found.
+   - Hits are read again: links are followed, OpenAPI and Swagger descriptions are read for their paths, words they use are tried as paths, backup names are tried, and a newly recognized technology adds its lists in the directory where it was found.
 
 The last bracket of each result names the list or behaviour that led to it.
 
@@ -151,6 +162,7 @@ Each folder under `src/` is one feature with its types, logic, data and tests.
 | --- | --- |
 | `cli`, `settings` | flags, help, configuration files |
 | `target`, `http` | URLs and scope, transport over libcurl |
+| `stop` | the switch that ends every target's scan |
 | `request` | methods, bodies, reading saved requests |
 | `fingerprint` | signatures, probes, profile |
 | `wappalyzer` | Wappalyzer's rules: patterns, selectors, inline globals |
@@ -164,3 +176,7 @@ Each folder under `src/` is one feature with its types, logic, data and tests.
 ```sh
 blood check && blood test
 ```
+
+## Licence
+
+[MIT](LICENSE). The wordlists and signatures that vein downloads have their own: SecLists is MIT, and Wappalyzer's rules come from a GPL-3.0 project. Neither is part of vein.
