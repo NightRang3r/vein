@@ -415,3 +415,15 @@ test "numbers that don't exist are no findings, and none is a folder" {
         assert !e.seen.contains("dir:/owners/1/")
     }
 }
+
+test "endpoints of an api description are all shown" {
+    let paths = std.text.join(["\"/e$i\":{}" for i in 0u64..30], ",")
+    let site = vein.http.Site {}.with("/openapi.json", json(200, "{\"openapi\":\"3.0\",\"paths\":{$paths}}")).with("/admin", vein.http.Response { status: 303, headers: [vein.http.Header { name: "location", value: "/login" }] })
+    for i in 0u64..30 { site = site.with("/e$i", json(401, "who are you")) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["openapi.json", "admin"]))
+        e.run()
+        assert e.findings.len() == 32 && found(e).contains("/admin")
+    }
+}

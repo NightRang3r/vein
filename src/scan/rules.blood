@@ -1,7 +1,7 @@
 /// The user's matchers and filters.
 namespace vein.scan
 
-pub const DEFAULT_CODES: str = "200-299,301,302,307,308,401,403,405,500"
+pub const DEFAULT_CODES: str = "200-299,301,302,303,307,308,401,403,405,500"
 
 @derive(Copy)
 pub struct Range { pub low: u64, pub high: u64 }

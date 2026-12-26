@@ -82,7 +82,7 @@ pub fn groups() -> Vec<Group> {
             flag("ail", "ai-list", .Switch, "list ai providers and whether a key is configured"),
         ] },
         Group { title: "MATCHERS", flags: [
-            flag("mc", "match-code", .Text, "match response with specified status code (-mc 200,300-399) (default 200-299,301,302,307,308,401,403,405,500)"),
+            flag("mc", "match-code", .Text, "match response with specified status code (-mc 200,300-399) (default 200-299,301,302,303,307,308,401,403,405,500)"),
             flag("ml", "match-length", .Text, "match response with specified content length (-ml 100,102-200)"),
             flag("mwc", "match-word-count", .Text, "match response with specified word count (-mwc 43,55)"),
             flag("mlc", "match-line-count", .Text, "match response with specified line count (-mlc 423,532)"),
