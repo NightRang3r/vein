@@ -141,12 +141,14 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
         setopt(h, OPT_FRESH_CONNECT, 1)
     }
     if req.method == "HEAD" { setopt(h, OPT_NOBODY, 1) }
-    if !req.body.is_empty() {
+    // An empty body is still a body for these: servers refuse them without a length.
+    let sends = !req.body.is_empty() || req.method == "POST" || req.method == "PUT" || req.method == "PATCH"
+    if sends {
         setopt(h, OPT_POSTFIELDSIZE, req.body.len())
         setopt_str(h, OPT_COPYPOSTFIELDS, req.body)
         lines.push("Expect:")
     }
-    if req.method != "GET" && req.method != "HEAD" { setopt_str(h, OPT_CUSTOMREQUEST, req.method) }
+    if req.method != "HEAD" && (sends || req.method != "GET") { setopt_str(h, OPT_CUSTOMREQUEST, req.method) }
     let list = header_list(lines)
     if list != 0 { setopt(h, OPT_HTTPHEADER, list) }
     s.slots[at].headers = list
@@ -210,8 +212,8 @@ priv fn finish(mut s: State, at: u64, code: u64) -> Response needs { Curl, Mem }
     let bytes = raw.view_of()
     let body = std.text.from_utf8_lossy(bytes[head_len..])
     let announced = getinfo(h, INFO_LENGTH_T, s.scratch)
-    let length = if truncated && announced.to_i64() > 0 { announced } else { used - head_len }
     let req = s.slots[at].req.clone()
+    let length = if (truncated || req.method == "HEAD") && announced.to_i64() > 0 { announced } else { used - head_len }
     let resp = Response {
         tag: req.tag,
         url: req.url.clone(),

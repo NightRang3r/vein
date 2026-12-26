@@ -15,3 +15,9 @@ test "stats line" {
     let p = vein.scan.Progress { done: 5, total: 20, found: 1, requests: 130 }
     assert stats_line("a.com", p, 65) == "[0:01:05] | Host: a.com | RPS: 2 | Matched: 1 | Errors: 0 | Requests: 130 | Words: 5/20 (25%)"
 }
+
+test "methods other than get are shown" {
+    let f = vein.scan.Finding { method: "POST", url: "https://a.com/x", path: "/x", status: 400, length: 5, words: 1, lines: 1, content_type: "", title: "", location: "", source: "api", elapsed_ms: 1 }
+    assert line(f, { _, t => t.clone() }) == "https://a.com/x [POST] [400] [5] [api]"
+    assert csv(row("a.com", f, "now")).ends_with(",api,POST")
+}

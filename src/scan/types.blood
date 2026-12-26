@@ -2,6 +2,7 @@
 namespace vein.scan
 
 pub struct Finding {
+    pub method: str = "GET"
     pub url: str
     pub path: str
     pub status: u64
@@ -26,7 +27,7 @@ pub struct Progress {
 }
 
 /// A finding of an earlier run, with what is needed to pick up from it.
-pub struct Mark { pub path: str, pub source: str, pub depth: u64, pub hops: u64 }
+pub struct Mark { pub path: str, pub source: str, pub depth: u64, pub hops: u64, pub method: str = "GET" }
 
 /// How far a stopped scan came.
 pub struct Saved {
@@ -65,5 +66,6 @@ pub struct Options {
     pub window: u64 = 80
     /// Leave out paths that would end the session the user's headers carry.
     pub keep_session: bool = false
+    pub probe: vein.request.Probe = vein.request.Probe.plain()
     pub excluded: vein.target.Excluded = vein.target.Excluded.none()
 }

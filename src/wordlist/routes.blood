@@ -1,0 +1,72 @@
+/// Words for paths that answer without a trailing slash, as routes of an application do. Files and
+/// folders don't live below those, so only words that could be routes are worth a request.
+namespace vein.wordlist
+
+/// Names that usually have more routes below them.
+const BRANCHES: [str; 24] = ["api", "apis", "rest", "rpc", "services", "service", "gateway", "beta", "alpha", "latest", "public", "internal", "private", "admin", "administrator", "manage", "management", "manager", "backend", "backoffice", "panel", "dashboard", "console", "portal"]
+
+const API_NAMES: [str; 5] = ["api", "apis", "rest", "rpc", "services"]
+
+/// Tried below a single resource of an API, like `/api/users`.
+const RESOURCE: str = r#"
+1 0 me self current mine all list search find filter query count total stats summary recent latest new create add update delete bulk batch import export download upload reset verify validate invite login register token permissions roles settings config status health history logs audit admin public private schema docs
+"#
+
+/// `v1`, `v2.1`.
+fn is_version(name: str) -> bool {
+    if name.len() < 2 || name.len() > 5 || !name.starts_with("v") || !std.text.is_ascii_digit(name.byte(1)) { return false }
+    for b in std.bytes.of_str(vein.text.tail(name, 1)) { if !std.text.is_ascii_digit(b) && b != '.' { return false } }
+    true
+}
+
+pub fn is_branch(name: str) -> bool {
+    let low = name.lower()
+    is_version(low) || BRANCHES.any({ b => b == low })
+}
+
+/// Whether a path lies in an API, going by the names above it.
+pub fn in_api(dir: str) -> bool {
+    for part in dir.lower().split("/") { if is_version(part) || API_NAMES.any({ a => a == part }) { return true } }
+    false
+}
+
+pub fn resource_words() -> Vec<str> { split_builtin(RESOURCE) }
+
+/// The words that could be routes in `dir`. Lists often spell out the start, so `api/v1/users` is
+/// `users` in `/api/v1/`.
+pub fn route_words(words: Vec<str>, dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let parts: Vec<str> = []
+    for p in dir.split("/") { if !p.is_empty() { parts.push(p.clone()) } }
+    let api = in_api(dir)
+    let versioned = parts.any({ p => is_version(p) })
+    for w in words {
+        let word = if w.starts_with("/") { vein.text.tail(w, 1) } else { w.clone() }
+        if word.ends_with("/") { word = vein.text.slice(word, 0, word.len() - 1) }
+        for from in 0..parts.len() {
+            let start = "${std.text.join(parts[from..].to_vec(), "/")}/"
+            if word.starts_with(start) {
+                word = vein.text.tail(word, start.len())
+                break
+            }
+        }
+        if !is_route(word) || (api && restarts(word, versioned)) { continue }
+        if seen.insert(word.clone()) { out.push(word) }
+    }
+    out
+}
+
+/// Whether a word names an API of its own, which wouldn't be inside another one.
+priv fn restarts(word: str, versioned: bool) -> bool {
+    let first = vein.text.before(word, "/")
+    if is_version(first) { return versioned }
+    first == "api" || (word.contains("/") && in_api(first))
+}
+
+/// No hidden files, backups, escapes or extensions other than those of API descriptions.
+priv fn is_route(word: str) -> bool {
+    if word.is_empty() || word.starts_with(".") || word.contains("/.") || word.contains("%") || word.contains("~") || word.contains("?") { return false }
+    let name = vein.text.tail(word, (word.rfind("/") ?? 0))
+    !name.contains(".") || name.ends_with(".json") || name.ends_with(".yaml") || is_version(name.replace("/", ""))
+}

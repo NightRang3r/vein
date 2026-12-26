@@ -11,6 +11,8 @@ const MAX_LISTED: u64 = 5000
 const MAX_LISTED_LEVELS: u64 = 12
 /// Words taken from pages found on the way.
 const MAX_PAGE_WORDS: u64 = 500
+/// Resources of an API that get a look below them.
+const MAX_RESOURCES: u64 = 100
 
 const QUIET_DIRS: [str; 16] = ["images", "image", "img", "css", "js", "fonts", "font", "icons", "static", "assets", "media", "styles", "scripts", "node_modules", "_next", "_nuxt"]
 
@@ -40,6 +42,7 @@ struct Batch {
 
 struct Job {
     path: str
+    method: str
     source: str
     depth: u64
     hops: u64
@@ -84,6 +87,12 @@ pub struct Engine {
     priv watch: Watch
     /// Requests a block swallowed.
     priv redo: std.VecDeque<Job>
+    /// Paths on their way out, for the methods after the first.
+    priv more: std.VecDeque<Job>
+    /// Methods a path refused. Only worth telling when it takes none of the others.
+    priv refused: Vec<Parked>
+    priv settling: bool
+    priv resources: u64
     /// Paths that never got a proper answer.
     priv open: Vec<str>
     priv marks: Vec<Mark>
@@ -102,7 +111,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
         errors: 0, linked: 0, mutated: 0, throttled: false,
-        watch: Watch {}, redo: std.VecDeque.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
+        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
 }
@@ -114,13 +123,18 @@ pub fn Engine.add(mut e: Engine, s: vein.wordlist.Source) {
     e.batches.push_back(Batch { dir: e.target.base.clone(), name: s.name.clone(), words: s.words.clone(), absolute: s.absolute, listed: true })
 }
 
-priv fn Engine.hash(e: Engine, path: str) -> u64 { std.hash.fnv1a(std.bytes.of_str(e.fold(path))) }
+/// Tells paths apart, and with other methods than GET also those, so a scan with more methods
+/// doesn't skip what one with fewer did.
+priv fn Engine.hash(e: Engine, path: str) -> u64 {
+    let methods = std.text.join(e.options.probe.methods, ",")
+    std.hash.fnv1a(std.bytes.of_str(if methods == "GET" { e.fold(path) } else { "$methods ${e.fold(path)}" }))
+}
 
 /// Continues where an earlier run stopped. Its findings are read again, but not reported again.
 pub fn Engine.resume(mut e: Engine, s: Saved) {
     for h in s.done { let _ = e.done.insert(h) }
     for m in s.marks {
-        let _ = e.known.insert(m.path.clone())
+        let _ = e.known.insert("${m.method} ${m.path}")
         e.progress.total += 1
         e.batches.push_back(Batch { dir: "/", name: m.source.clone(), words: [m.path.clone()], absolute: true, depth: m.depth, hops: m.hops })
     }
@@ -135,7 +149,7 @@ pub fn Engine.saved(e: Engine) -> Saved {
     e.done.for_each { h => if !open.contains(h) { done.push(h) } }
     e.seen.for_each { p =>
         let h = e.hash(p)
-        if !p.starts_with("dir:") && !open.contains(h) && !e.done.contains(h) { done.push(h) }
+        if p.starts_with("/") && !open.contains(h) && !e.done.contains(h) { done.push(h) }
     }
     let ai: Vec<str> = []
     for s in e.sources { if s.name == "ai" { for w in s.words { ai.push(w.clone()) } } }
@@ -143,8 +157,10 @@ pub fn Engine.saved(e: Engine) -> Saved {
     let marks = e.marks.clone()
     for i in 0..e.batches.len() {
         let .Some(b) = e.batches.get(i) else { break }
-        if b.at < b.words.len() && b.words.len() == 1 && e.known.contains(b.words[0]) && !marks.any({ m => m.path == b.words[0] }) {
-            marks.push(Mark { path: b.words[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops })
+        if b.at >= b.words.len() || b.words.len() != 1 { continue }
+        for method in e.options.probe.methods {
+            if !e.known.contains("$method ${b.words[0]}") || marks.any({ m => m.path == b.words[0] && m.method == method }) { continue }
+            marks.push(Mark { path: b.words[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops, method: method.clone() })
         }
     }
     Saved { root: e.target.root(), marks, ai, done }
@@ -166,8 +182,9 @@ priv fn ends_session(path: str) -> bool {
     false
 }
 
-/// The next path nobody asked for yet.
+/// The next path nobody asked for yet, with each method.
 priv fn Engine.next(mut e: Engine) -> Option<Job> {
+    if e.more.pop_front() is .Some(j) { return .Some(j) }
     while e.batches.pop_front() is .Some(first) {
         let b = first
         let limit = e.options.max_words
@@ -181,18 +198,24 @@ priv fn Engine.next(mut e: Engine) -> Option<Job> {
         e.progress.done += 1
         let first = e.seen.insert(e.fold(path)) && !(e.options.keep_session && ends_session(path)) && !e.options.excluded.covers(path)
         let fresh = first && !e.done.contains(e.hash(path))
-        let job = Job { path, source: b.name.clone(), depth: b.depth, hops: b.hops, origin: b.origin.clone(), enter: b.enter }
+        let job = Job { path, method: e.options.probe.methods[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops, origin: b.origin.clone(), enter: b.enter }
         if first && b.listed { e.spent.insert(b.dir.clone(), spent + 1) }
         e.batches.push_front(b)
-        if fresh { return .Some(job) }
+        if !fresh { continue }
+        for i in 1..e.options.probe.methods.len() { e.more.push_back(Job { method: e.options.probe.methods[i].clone(), enter: false, ..job.clone() }) }
+        return .Some(job)
     }
     .None
 }
 
 priv fn Engine.send(mut e: Engine, move job: Job) needs { vein.http.Http, vein.console.Console } {
     let url = e.target.at(job.path)
-    vein.console.debug("GET $url")
-    vein.http.Http.submit(vein.http.Request { url, tag: e.next_tag })
+    let probe = e.options.probe.clone()
+    let method = job.method.clone()
+    let body = probe.body_for(method)
+    vein.console.debug("$method $url")
+    let headers: Vec<str> = if body.is_empty() || probe.body_type.is_empty() { [] } else { ["Content-Type: ${probe.body_type}"] }
+    vein.http.Http.submit(vein.http.Request { url, method, headers, body, tag: e.next_tag })
     e.flight.insert(e.next_tag, job)
     e.next_tag += 1
 }
@@ -221,7 +244,8 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
     }
     if !e.watch.started {
         e.watch.started = true
-        e.watch.front = e.profile.status
+        // The profile only knows how the front page answers GET.
+        if e.options.probe.methods[0] == "GET" { e.watch.front = e.profile.status }
         e.control()
     }
     while e.watch.phase == .Normal && vein.http.Http.pending() < e.options.window {
@@ -239,8 +263,15 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
         return true
     }
     if vein.http.Http.pending() > 0 { return true }
-    if e.watch.held.is_empty() { return false }
-    e.check()
+    if !e.watch.held.is_empty() {
+        e.check()
+        return true
+    }
+    if e.refused.is_empty() { return false }
+    let refused = std.mem.take(mut e.refused)
+    e.settling = true
+    for p in refused { e.accept(p.job, p.reply) }
+    e.settling = false
     true
 }
 
@@ -254,10 +285,13 @@ priv fn Engine.wind_down(mut e: Engine) needs { vein.http.Http } {
     e.flight.for_each { _, j => left.push(j.clone()) }
     for h in e.watch.held { left.push(h.job.clone()) }
     while e.redo.pop_front() is .Some(j) { left.push(j) }
+    while e.more.pop_front() is .Some(j) { left.push(j) }
+    for p in e.refused { left.push(p.job.clone()) }
     e.parked.for_each { _, all => for p in all { left.push(p.job.clone()) } }
     for j in left { if j.key.is_empty() && j.control == .None { e.open.push(j.path.clone()) } }
     e.flight = Map.new()
     e.parked = Map.new()
+    e.refused = []
     e.watch.held = []
 }
 
@@ -265,8 +299,9 @@ priv fn Engine.wind_down(mut e: Engine) needs { vein.http.Http } {
 priv fn Engine.control(mut e: Engine) needs { vein.http.Http, vein.console.Console, std.sys.Random } {
     e.watch.waiting = 2
     e.watch.wrong = ""
-    e.send(Job { path: e.target.base.clone(), source: "", depth: 0, hops: 0, control: .Front })
-    e.send(Job { path: "${e.target.base}${vein.fingerprint.random_name()}", source: "", depth: 0, hops: 0, control: .Missing })
+    let method = e.options.probe.methods[0].clone()
+    e.send(Job { path: e.target.base.clone(), method: method.clone(), source: "", depth: 0, hops: 0, control: .Front })
+    e.send(Job { path: "${e.target.base}${vein.fingerprint.random_name()}", method, source: "", depth: 0, hops: 0, control: .Missing })
 }
 
 /// Stops sending until the control requests are answered.
@@ -352,7 +387,7 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         if r.status == 200 && vein.fingerprint.is_listing(page) { let _ = e.listings.insert(job.path.clone()) }
         if e.options.recursive { e.descend(job, job.path) }
     }
-    if !r.ok() || !e.options.rules.candidate(r.status) { return }
+    if !r.ok() || !e.options.rules.candidate(r.status, job.method) { return }
     if !e.options.calibrate {
         e.accept(job, r)
         return
@@ -400,13 +435,13 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
     // A wildcard that covers a parent directory usually covers this one: no need to ask again.
     let up = dir.clone()
     while true {
-        if e.baselines.lookup("$up$look") is .Some(b) && b.waiting == 0 && b.covers(shape) { return }
+        if e.baselines.lookup("${job.method} $up$look") is .Some(b) && b.waiting == 0 && b.covers(shape) { return }
         if up == "/" || up.is_empty() { break }
         up = parent_of(up)
     }
     for l in [look, handler_look(job.path), e.prefix_look(job, dir, shape)] {
         if l.is_empty() { continue }
-        let key = "$dir$l"
+        let key = "${job.method} $dir$l"
         if e.baselines.lookup(key) is .Some(b) {
             if b.waiting == 0 {
                 if b.covers(shape) { return }
@@ -420,10 +455,12 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         let short = vein.fingerprint.random_name()
         let long = "${vein.fingerprint.random_name()}${vein.text.slice(short, 2, 9)}"
         for name in [short, long] {
-            e.send(Job { path: "$dir${l.replace("*", name)}", source: "", depth: 0, hops: 0, key: key.clone(), name: name.clone() })
+            e.send(Job { path: "$dir${l.replace("*", name)}", method: job.method.clone(), source: "", depth: 0, hops: 0, key: key.clone(), name: name.clone() })
         }
         return
     }
+    // Many routes ignore the method. The same answer again is no news.
+    if e.options.probe.methods.len() > 1 && e.accepted.any({ s => s.path == job.path && alike(shape, s.shape) }) { return }
     e.accepted.push(Seen { path: job.path.clone(), shape })
     e.accept(job, r)
 }
@@ -450,7 +487,7 @@ priv fn is_dir_redirect(path: str, location: str) -> bool { location == "$path/"
 priv fn Engine.repeated(mut e: Engine, f: Finding, r: vein.http.Response) -> bool needs { vein.console.Console } {
     if !e.options.calibrate || is_dir_redirect(f.path, f.location) { return false }
     let s = shape_of(r, f.path, name_of(f.path))
-    let key = "${s.status}:${s.words}:${s.lines}:${s.length}:${s.location}"
+    let key = "${f.method}:${s.status}:${s.words}:${s.lines}:${s.length}:${s.location}"
     let count = (e.repeats.get(key) ?? 0) + 1
     e.repeats.insert(key, count)
     if count == REPEAT_LIMIT + 1 {
@@ -467,8 +504,14 @@ priv fn Engine.location(e: Engine, path: str, r: vein.http.Response) -> str {
 }
 
 priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.console.Console, Sink, std.sys.Fs } {
+    let again = e.options.probe.methods.len() > 1 && e.marks.any({ m => m.path == job.path })
+    if r.status == 405 && e.options.probe.methods.len() > 1 {
+        if !e.settling { e.refused.push(Parked { job: job.clone(), reply: r.clone() }) }
+        if again || !e.settling { return }
+    }
     let page = vein.fingerprint.Page.from(r, job.path)
     let f = Finding {
+        method: job.method.clone(),
         url: e.target.at(job.path),
         path: job.path.clone(),
         status: r.status,
@@ -482,13 +525,13 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         elapsed_ms: r.elapsed_ms,
     }
     if e.repeated(f, r) { return }
-    e.marks.push(Mark { path: job.path.clone(), source: job.source.clone(), depth: job.depth, hops: job.hops })
+    e.marks.push(Mark { path: job.path.clone(), source: job.source.clone(), depth: job.depth, hops: job.hops, method: job.method.clone() })
     let index = f.status == 200 && vein.fingerprint.is_listing(page)
     if index && e.listings.insert(job.path.clone()) { vein.console.verbose("${f.url} is a directory listing") }
     // Scripts found through links are read for endpoints, not reported.
     let quiet = job.source == "linked" && job.path.ends_with(".js")
     if !quiet && e.options.rules.shows(f, r.body) {
-        if !e.known.contains(f.path) { Sink.found(e.target.host, f) }
+        if !e.known.contains("${f.method} ${f.path}") { Sink.found(e.target.host, f) }
         e.findings.push(f.clone())
         e.progress.found += 1
     }
@@ -497,13 +540,19 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         if index { e.read_index(job, page) } else { e.follow(job, page, f) }
         if !index && f.status == 200 && f.content_type.contains("html") { e.gather(page) }
     }
+    // Another method already led on from here.
+    if again { return }
     if e.options.mutations && !quiet { e.mutate(job, f) }
     if !e.options.recursive { return }
     if is_dir_redirect(f.path, f.location) && !e.seen.contains(e.fold(f.location)) {
         e.jump(Batch { dir: "/", name: job.source.clone(), words: [f.location.clone()], absolute: true, depth: job.depth, hops: job.hops, enter: true })
         return
     }
-    e.descend(job, if is_dir_redirect(f.path, f.location) { f.location } else { f.path })
+    if f.path.ends_with("/") || is_dir_redirect(f.path, f.location) {
+        e.descend(job, if f.path.ends_with("/") { f.path } else { f.location })
+    } else {
+        e.branch(job, f)
+    }
 }
 
 /// Queues what a directory listing shows. It is complete as far as the server tells, so it is read
@@ -622,5 +671,40 @@ priv fn Engine.descend(mut e: Engine, job: Job, dir: str) needs { vein.console.C
         if s.absolute || s.name == "host" { continue }
         e.progress.total += s.words.len()
         e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words: s.words.clone(), depth: job.depth + 1, hops: job.hops, listed: true })
+    }
+}
+
+/// Continues below a path like `/api` that answers without a trailing slash. Such routes rarely have
+/// files below them, so only words that could be routes are tried, and below a resource of an API
+/// just a few.
+priv fn Engine.branch(mut e: Engine, job: Job, f: Finding) needs { vein.console.Console } {
+    let dir = "${f.path}/"
+    if job.depth >= e.options.depth || job.source == "resource" || f.path.contains("?") || !dir.starts_with(e.target.base) || dir == e.target.base { return }
+    if (f.status >= 300 && f.status < 400) || f.status >= 500 || e.seen.contains("dir:${e.fold(dir)}") { return }
+    let name = name_of(f.path)
+    if !vein.wordlist.is_branch(name) {
+        let data = f.content_type.contains("json") || f.status >= 400
+        if name.contains(".") || !data || !vein.wordlist.in_api(parent_of(f.path)) || !e.lists.only.is_empty() || e.resources >= MAX_RESOURCES { return }
+        // `/api/users/me` and `/api/users/1` are single things, however they were found.
+        if vein.wordlist.resource_words().contains(name.lower()) { return }
+        if !e.seen.insert("route:${e.fold(dir)}") { return }
+        e.resources += 1
+        e.jump(Batch { dir, name: "resource", words: vein.wordlist.resource_words(), depth: job.depth + 1, hops: job.hops })
+        return
+    }
+    if !e.seen.insert("route:${e.fold(dir)}") { return }
+    vein.console.verbose("Looking for routes below ${f.path}")
+    let sources: Vec<vein.wordlist.Source> = []
+    // The path itself says what the fingerprint may not have.
+    if vein.wordlist.in_api(dir) && e.lists.only.is_empty() && !e.lists.exclude.contains("api") && !e.sources.any({ s => s.name == "api" }) {
+        sources.push(vein.wordlist.Source { name: "api", reason: "", words: vein.wordlist.split_builtin(vein.wordlist.API) })
+    }
+    sources.append_cloned(e.sources)
+    for s in sources {
+        if s.absolute || s.name == "host" { continue }
+        let words = if e.lists.only.is_empty() { vein.wordlist.route_words(s.words, dir) } else { s.words.clone() }
+        if words.is_empty() { continue }
+        e.progress.total += words.len()
+        e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words, depth: job.depth + 1, hops: job.hops, listed: true })
     }
 }

@@ -9,6 +9,7 @@ pub struct Plan {
     pub lists: vein.wordlist.Options
     pub ai: Option<vein.ai.Client>
     pub excluded: vein.target.Excluded
+    pub template: Template
     /// Clock reading at which to stop, 0 for never.
     pub deadline: u64
     /// Targets an earlier run left unfinished.
@@ -132,11 +133,11 @@ priv fn ai_source(words: Vec<str>, round: u64) -> vein.wordlist.Source {
     vein.wordlist.Source { name: "ai", reason: "generated for this target, round $round", words: words.clone(), absolute: true }
 }
 
-priv fn show_sources(sources: Vec<vein.wordlist.Source>, extensions: Vec<str>, rate: u64) needs { vein.console.Console } {
+priv fn show_sources(sources: Vec<vein.wordlist.Source>, extensions: Vec<str>, rate: u64, methods: u64) needs { vein.console.Console } {
     for s in sources { vein.console.info("Wordlist ${s.name}: ${s.words.len()} words (${s.reason})") }
     if !extensions.is_empty() { vein.console.info("Extensions: ${std.text.join(extensions, ", ")}") }
     let total: u64 = 0
-    for s in sources { total += s.words.len() }
+    for s in sources { total += s.words.len() * methods }
     let seconds = if rate == 0 { 0 } else { total / rate }
     if seconds >= 60 { vein.console.info("About $total requests, ${seconds / 60 + 1} minutes at $rate per second. Best matches go first, -max-words cuts the rest") }
 }
@@ -158,6 +159,12 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
             return Outcome { reached: false }
         }
         describe(profile)
+    }
+    if !plan.template.path.is_empty() && t.resolve("/", plan.template.path) is .Some(p) && p.starts_with(t.base) {
+        // First, since it is known to exist.
+        let paths: Vec<str> = [p.clone()]
+        for old in profile.paths { vein.text.push_unique(mut paths, old) }
+        profile.paths = paths
     }
     if o.fp_only {
         let plain = if o.jsonl { vein.report.profile_json(t, profile) } else { vein.report.profile_line(t, profile) }
@@ -187,12 +194,12 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
         }
         return Outcome {}
     }
-    show_sources(sources, o.extensions, o.rate_limit)
+    show_sources(sources, o.extensions, o.rate_limit, plan.template.probe.methods.len())
 
     let engine = vein.scan.Engine.new(t, move profile, move board, plan.lists, vein.scan.Options {
         rules: plan.rules.clone(), calibrate: o.calibrate, adaptive: o.adaptive, mutations: o.mutations,
         recursive: o.recursive, depth: o.depth, max_words: o.max_words, max_errors: o.max_host_error,
-        window: o.concurrency * 2, keep_session: carries_session(o.headers), excluded: plan.excluded.clone(),
+        window: o.concurrency * 2, keep_session: carries_session(o.headers), excluded: plan.excluded.clone(), probe: plan.template.probe.clone(),
     })
     if earlier is .Some(s) {
         vein.console.info("Resuming ${t.root()}: ${s.done.len()} paths done, reading ${s.marks.len()} findings again")

@@ -1,0 +1,38 @@
+namespace vein.request
+
+test "a request saved from burp" {
+    let r = parse("POST /api/login?next=1 HTTP/2\r\nHost: shop.example.com:8443\r\nCookie: sid=a; b=c\r\nUser-Agent: Mozilla\r\nContent-Type: application/json\r\nContent-Length: 13\r\nIf-None-Match: \"x\"\r\nAccept-Encoding: gzip, br\r\nX-Empty:\r\n\r\n{\"user\":\"a\"}\n")?
+    assert r.method == "POST" && r.host == "shop.example.com:8443" && r.path == "/api/login?next=1"
+    assert r.headers == ["Cookie: sid=a; b=c", "X-Empty;"]
+    assert r.user_agent == "Mozilla" && r.content_type == "application/json"
+    // The line break is part of the body here: the length says so.
+    assert r.body == "{\"user\":\"a\"}\n"
+}
+
+test "line endings and additions of editors" {
+    let r = parse("\nput http://a.com/x HTTP/1.1\nHost: other\nContent-Length: 3\n\na=1&b=2\n\nc\n")?
+    assert r.method == "PUT" && r.host == "http://a.com" && r.path == "/x"
+    assert r.body == "a=1&b=2\n\nc"
+    let short = parse("GET / HTTP/1.1\r\nHost: a.com")?
+    assert short.body == "" && short.host == "a.com" && short.headers.is_empty()
+}
+
+test "files that aren't requests" {
+    for bad in ["", "hello", "https://a.com\n", "<?xml version=\"1.0\"?><items>", "GET nothing", "POST / HTTP/1.1\n\na\0b"] {
+        assert (try parse(bad)).is_err()
+    }
+}
+
+test "method names" {
+    assert methods(["post", "GET", "Post"])? == ["GET", "POST"]
+    assert methods(["PROPFIND"])? == ["PROPFIND"]
+    for bad in ["all", "CONNECT", "a b", "X\r\nY", ""] { assert (try methods([bad.clone()])).is_err() }
+}
+
+test "which methods carry the body" {
+    let both = Probe { methods: ["GET", "POST"], body: "x" }
+    assert both.body_for("GET") == "" && both.body_for("POST") == "x" && both.writes()
+    assert Probe { methods: ["GET"], body: "x" }.body_for("GET") == "x"
+    assert !Probe.plain().writes()
+    assert guess_type(" {\"a\":1}") == "application/json" && guess_type("a=1") == "" && guess_type("<a/>") == "application/xml"
+}

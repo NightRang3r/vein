@@ -259,3 +259,76 @@ test "words from pages are tried, excluded paths are not" {
         assert found(e) == ["/falconry", "/shop"]
     }
 }
+
+priv fn json(status: u64, body: str) -> vein.http.Response {
+    vein.http.Response { status, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: "application/json" }] }
+}
+
+priv fn told(e: Engine) -> Vec<str> {
+    let out = ["${f.method} ${f.path} ${f.status}" for f in e.findings]
+    out.sort()
+    out
+}
+
+test "every path is asked for with each method" {
+    let site = vein.http.Site {}
+        .with("GET /page", html(200, "a page")).with("POST /page", json(405, "no"))
+        .with("GET /login", json(405, "no")).with("POST /login", json(400, "user missing"))
+        .with("GET /both", html(200, "same")).with("POST /both", html(200, "same"))
+        .with("GET /odd", json(405, "no")).with("POST /odd", json(405, "no"))
+        .with("POST /only", json(201, "made"))
+        .with("GET /strange", json(400, "bad"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.rules.body_codes = ranges(BODY_CODES)?
+        o.probe = vein.request.Probe { methods: ["GET", "POST"], body: "{}" }
+        let e = engine(o)?
+        e.add(list(["page", "login", "both", "odd", "only", "strange", "none"]))
+        e.run()
+        assert told(e) == ["GET /both 200", "GET /odd 405", "GET /page 200", "POST /login 400", "POST /only 201"]
+    }
+}
+
+test "a stopped scan with two methods loses neither" {
+    let site = vein.http.Site {}
+    for i in 0u64..10 { site = site.with("GET /p${i * 10}", html(200, "g ".repeat(i + 1))).with("POST /p${i * 10}", json(200, "p ".repeat(i + 1))) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 5
+        o.probe = vein.request.Probe { methods: ["GET", "POST"] }
+        let a = engine(o)?
+        a.add(list(numbered(100)))
+        for _ in 0u64..83 { let _ = a.step() }
+        a.stop("test")
+        a.run()
+        let s = a.saved()
+        assert a.findings.len() > 2 && a.findings.len() < 20
+        let o = options()?
+        o.probe = vein.request.Probe { methods: ["GET", "POST"] }
+        let b = engine(o)?
+        b.resume(s)
+        b.add(list(numbered(100)))
+        b.run()
+        assert b.findings.len() == 20
+    }
+}
+
+test "recursion enters api paths without a trailing slash" {
+    let site = vein.http.Site {}
+        .with("/api", json(200, "{}")).with("/api/users", json(200, "[1]")).with("/api/users/me", json(200, "{\"me\":1}")).with("/api/users/me/me", json(200, "{}"))
+        .with("/about", html(200, "about")).with("/about/users", html(200, "not looked for"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.depth = 3
+        let e = engine(o)?
+        e.add(list(["api", "about", "api/users", "x.php", ".env"]))
+        e.run()
+        assert found(e) == ["/about", "/api", "/api/users", "/api/users/me"]
+        let o = options()?
+        let flat = engine(o)?
+        flat.add(list(["api", "users"]))
+        flat.run()
+        assert found(flat) == ["/api"]
+    }
+}

@@ -95,7 +95,7 @@ pub fn groups() -> Vec<Group> {
             flag("nac", "no-auto-calibration", .Switch, "disable automatic filtering of wildcard and soft-404 responses"),
         ] },
         Group { title: "DISCOVERY", flags: [
-            flag("r", "recursive", .Switch, "scan discovered directories as well"),
+            flag("r", "recursive", .Switch, "scan discovered directories and api paths as well"),
             number("d", "depth", "maximum directory depth for recursive discovery", "2"),
             flag("na", "no-adaptive", .Switch, "disable following links, and adding words and wordlists from what is found on the way"),
         ] },
@@ -109,6 +109,9 @@ pub fn groups() -> Vec<Group> {
         Group { title: "CONFIGURATIONS", flags: [
             flag("config", "config", .Text, "path to the vein configuration file"),
             flag("H", "header", .List, "custom header/cookie to include in all http requests in header:value format"),
+            flag("x", "method", .List, "request methods to probe every path with (-x GET,POST) (default GET, or POST with -body)"),
+            flag("body", "body", .Text, "body to include in requests other than GET and HEAD, or @file to read it from"),
+            flag("rr", "request", .Text, "file containing a raw request, as saved from burp, to take the method, headers, body and target from"),
             flag("ua", "user-agent", .Text, "user agent to send (default random browser)"),
             flag("p", "proxy", .Text, "http/socks5 proxy to use (http://127.0.0.1:8080)"),
             flag("fr", "follow-redirects", .Switch, "scan the host a target redirects to, whichever it is (default same host and www only)"),

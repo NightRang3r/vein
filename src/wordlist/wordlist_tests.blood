@@ -94,3 +94,12 @@ test "named lists keep the paths the target mentions" {
         assert names(plan(t, p, Options {})?).contains("words")
     }
 }
+
+test "words that could be routes" {
+    let words: Vec<str> = ["api/v1/users", "/api/users", "users", "v1/me", "v2/me", "api/v2/x", "admin/", "index.php", ".env", "openapi.json", "a~", "rest/v1", "services", "v2"]
+    assert route_words(words, "/api/v1/") == ["users", "me", "admin", "openapi.json", "services"]
+    assert route_words(words, "/api/") == ["v1/users", "users", "v1/me", "v2/me", "v2/x", "admin", "openapi.json", "services", "v2"]
+    assert route_words(["api/users", "admin/login", "x.js"], "/admin/") == ["api/users", "login"]
+    assert is_branch("API") && is_branch("v2") && is_branch("v1.1") && !is_branch("vip") && !is_branch("about")
+    assert in_api("/x/api/") && in_api("/v1/") && !in_api("/therapist/")
+}

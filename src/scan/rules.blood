@@ -8,6 +8,9 @@ pub struct Range { pub low: u64, pub high: u64 }
 
 pub struct BadRange { pub text: str }
 
+/// Added for methods with a body: an endpoint that refuses an empty or wrong one exists.
+pub const BODY_CODES: str = "400,411,415,422"
+
 /// `200,300-399`, or `all`.
 pub fn ranges(text: str) -> Vec<Range> fails { BadRange } {
     let out: Vec<Range> = []
@@ -32,6 +35,8 @@ pub fn within(all: Vec<Range>, n: u64) -> bool { all.any({ r => n >= r.low && n 
 
 pub struct Rules {
     pub codes: Vec<Range>
+    /// More codes for methods other than GET and HEAD.
+    pub body_codes: Vec<Range> = []
     pub lengths: Vec<Range> = []
     pub words: Vec<Range> = []
     pub text: str = ""
@@ -42,10 +47,13 @@ pub struct Rules {
 }
 
 /// Whether the status alone makes a response worth looking at.
-pub fn Rules.candidate(r: Rules, status: u64) -> bool { within(r.codes, status) && !within(r.not_codes, status) }
+pub fn Rules.candidate(r: Rules, status: u64, method: str) -> bool {
+    let wanted = within(r.codes, status) || (method != "GET" && method != "HEAD" && within(r.body_codes, status))
+    wanted && !within(r.not_codes, status)
+}
 
 pub fn Rules.shows(r: Rules, f: Finding, body: str) -> bool {
-    if !r.candidate(f.status) || within(r.not_lengths, f.length) || within(r.not_words, f.words) { return false }
+    if !r.candidate(f.status, f.method) || within(r.not_lengths, f.length) || within(r.not_words, f.words) { return false }
     if !r.not_text.is_empty() && body.contains(r.not_text) { return false }
     if !r.lengths.is_empty() && !within(r.lengths, f.length) { return false }
     if !r.words.is_empty() && !within(r.words, f.words) { return false }

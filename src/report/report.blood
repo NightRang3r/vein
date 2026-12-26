@@ -15,6 +15,7 @@ pub struct Config {
 struct Row {
     timestamp: str
     input: str
+    method: str
     url: str
     path: str
     status_code: u64
@@ -46,7 +47,7 @@ struct ProfileRow {
     paths: Vec<str>
 }
 
-pub const CSV_HEAD: str = "timestamp,input,url,status_code,content_length,words,lines,content_type,title,location,source"
+pub const CSV_HEAD: str = "timestamp,input,url,status_code,content_length,words,lines,content_type,title,location,source,method"
 
 /// Quoted when needed. A leading `=`, `+`, `-` or `@` is defused, since titles come from the target
 /// and spreadsheets run such cells as formulas.
@@ -57,7 +58,7 @@ pub fn csv_cell(s: str) -> str {
 
 priv fn row(host: str, f: vein.scan.Finding, now: str) -> Row {
     Row {
-        timestamp: now.clone(), input: host.clone(), url: f.url.clone(), path: f.path.clone(), status_code: f.status,
+        timestamp: now.clone(), input: host.clone(), method: f.method.clone(), url: f.url.clone(), path: f.path.clone(), status_code: f.status,
         content_length: f.length, words: f.words, lines: f.lines, content_type: f.content_type.clone(),
         title: f.title.clone(), location: f.location.clone(), source: f.source.clone(), time_ms: f.elapsed_ms,
     }
@@ -66,7 +67,7 @@ priv fn row(host: str, f: vein.scan.Finding, now: str) -> Row {
 priv fn csv(r: Row) -> str {
     std.text.join([
         r.timestamp.clone(), csv_cell(r.input), csv_cell(r.url), "${r.status_code}", "${r.content_length}", "${r.words}", "${r.lines}",
-        csv_cell(r.content_type), csv_cell(r.title), csv_cell(r.location), csv_cell(r.source),
+        csv_cell(r.content_type), csv_cell(r.title), csv_cell(r.location), csv_cell(r.source), csv_cell(r.method),
     ], ",")
 }
 
@@ -74,6 +75,7 @@ priv fn csv(r: Row) -> str {
 priv fn line(f: vein.scan.Finding, paint: (str, str) -> str) -> str {
     let out = vein.console.printable(f.url, 2000)
     let parts: Vec<(str, str)> = [
+        (vein.console.BRIGHT_BLUE, if f.method == "GET" { "" } else { f.method.clone() }),
         (vein.console.status_color(f.status), "${f.status}"),
         (vein.console.MAGENTA, "${f.length}"),
         (vein.console.MAGENTA, f.content_type.clone()),

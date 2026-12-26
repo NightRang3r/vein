@@ -25,11 +25,36 @@ vein -u example.com -w my.txt,wordpress        # your lists, plus paths the site
 vein -u example.com -ep /admin/delete,logout   # never request these, or anything below them
 vein -u example.com -mt 30m                    # stop after 30 minutes and save the progress
 vein -u example.com -w seclists/quickhits.txt  # any SecLists web list, downloaded when needed
+vein -u example.com -x GET,POST                # try every path with both methods
+vein -rr login.txt                             # like a request saved from Burp
 ```
 
 When the front page redirects, vein scans where it leads, as long as that is the same host or its `www.` twin (`http` to `https` included). `-fr` allows any other host, which then gets your `-H` headers too, so check that you may test it. Certificates of targets are never verified.
 
 `vein -h` lists every flag, `-v` shows the evidence behind each technology.
+
+## Methods, bodies and saved requests
+
+```sh
+vein -u https://example.com/api -body '{"id":1}'         # POST, as JSON
+vein -u https://example.com/api -x PUT -body @body.json  # body from a file
+vein -rr login.txt                                       # method, headers, cookies, body and host of the request
+vein -rr login.txt -u https://staging.example.com/api/   # same, somewhere else
+```
+
+`-rr` reads a raw request, which Burp writes with "Copy to file". Flags win over what the file says. The scan starts at the root of the host, so add `-u` to aim at a folder. vein tries `https` first, then `http`.
+
+- Fingerprinting always uses plain GET, with your headers.
+- The body goes with every method except GET and HEAD, or with GET when that is the only one. Its content type comes from `-H`, the saved request, or a look at the body. Binary bodies don't work.
+- With methods that take a body, 400, 411, 415 and 422 count as hits too, because an endpoint that complains about its input exists.
+- With several methods, an answer that is the same as for another method is left out, and so is "method not allowed" when another one works.
+- Results show the method when it isn't GET.
+
+vein sends the methods you name to every path it tries. PUT, PATCH and DELETE, and often POST, can change data on the target.
+
+## Recursion
+
+`-r` scans every directory it finds, down to `-d` levels. That includes paths like `/api`, `/v2` or `/admin` that answer without a trailing slash. Below those only words that could be routes are tried, without file names and backups, about 6,000 with all lists. Below a single API resource like `/api/users` it's 50 common names. Your own `-w` lists are used as they are, and only below the first kind.
 
 ## Stopping, resuming and blocks
 
@@ -126,6 +151,7 @@ Each folder under `src/` is one feature with its types, logic, data and tests.
 | --- | --- |
 | `cli`, `settings` | flags, help, configuration files |
 | `target`, `http` | URLs and scope, transport over libcurl |
+| `request` | methods, bodies, reading saved requests |
 | `fingerprint` | signatures, probes, profile |
 | `wappalyzer` | Wappalyzer's rules: patterns, selectors, inline globals |
 | `library` | downloading and updating SecLists and Wappalyzer |

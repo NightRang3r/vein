@@ -47,6 +47,9 @@ pub struct Options {
     pub csv: bool
     pub silent: bool
     pub color: bool
+    pub methods: Vec<str>
+    pub body: str
+    pub request: str
     pub headers: Vec<str>
     pub user_agent: str
     pub proxy: str
@@ -115,6 +118,9 @@ pub fn Options.from(v: Values) -> Options {
         csv: v.on("csv"),
         silent: v.on("silent"),
         color: !v.on("no-color"),
+        methods: v.list("method"),
+        body: v.text("body"),
+        request: v.text("request"),
         headers: v.list("header"),
         user_agent: v.text("user-agent"),
         proxy: v.text("proxy"),

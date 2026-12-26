@@ -15,7 +15,7 @@ pub fn Progress.render(p: Progress) -> str {
     for f in p.finished { out.push("finished $f\n") }
     for s in p.stopped {
         out.push("target ${s.root}\n")
-        for m in s.marks { out.push("mark ${m.depth}\t${m.hops}\t${m.source}\t${m.path}\n") }
+        for m in s.marks { out.push("mark ${m.depth}\t${m.hops}\t${m.source}\t${m.path}\t${m.method}\n") }
         for a in s.ai { out.push("ai $a\n") }
         let line = ""
         for h in s.done {
@@ -47,8 +47,8 @@ pub fn parse_progress(path: str, text: str) -> Option<Progress> {
             if word == "ai" { out.stopped[at].ai.push(rest.clone()) }
             if word == "mark" {
                 let parts = rest.split("\t")
-                if parts.len() != 4 { return .None }
-                out.stopped[at].marks.push(vein.scan.Mark { path: parts[3].clone(), source: parts[2].clone(), depth: std.num.parse_u64(parts[0]) ?? 0, hops: std.num.parse_u64(parts[1]) ?? 0 })
+                if parts.len() < 4 || parts.len() > 5 { return .None }
+                out.stopped[at].marks.push(vein.scan.Mark { path: parts[3].clone(), source: parts[2].clone(), depth: std.num.parse_u64(parts[0]) ?? 0, hops: std.num.parse_u64(parts[1]) ?? 0, method: if parts.len() == 5 { parts[4].clone() } else { "GET" } })
             }
             if word == "done" {
                 let from: u64 = 0

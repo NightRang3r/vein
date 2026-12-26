@@ -45,11 +45,13 @@ test "other hosts are only followed when asked" {
 }
 
 test "progress files survive a round trip" {
-    let p = Progress { path: "/x", finished: ["https://a.com/"], stopped: [vein.scan.Saved { root: "https://b.com/", ai: ["/ai path"], done: [n * 1_234_567_891_011 for n in 0u64..250], marks: [vein.scan.Mark { path: "/a/b", source: "my list", depth: 1, hops: 2 }] }] }
+    let p = Progress { path: "/x", finished: ["https://a.com/"], stopped: [vein.scan.Saved { root: "https://b.com/", ai: ["/ai path"], done: [n * 1_234_567_891_011 for n in 0u64..250], marks: [vein.scan.Mark { path: "/a/b", source: "my list", depth: 1, hops: 2, method: "PUT" }] }] }
     let .Some(back) = parse_progress("/x", p.render()) else { assert false; return }
     let s = back.stopped[0].clone()
     assert back.finished == ["https://a.com/"] && s.root == "https://b.com/" && s.ai == ["/ai path"] && s.done == p.stopped[0].done
-    assert s.marks[0].path == "/a/b" && s.marks[0].source == "my list" && s.marks[0].depth == 1 && s.marks[0].hops == 2
+    assert s.marks[0].path == "/a/b" && s.marks[0].source == "my list" && s.marks[0].depth == 1 && s.marks[0].hops == 2 && s.marks[0].method == "PUT"
+    let .Some(older) = parse_progress("/x", "vein resume 1\ntarget a\nmark 0\t0\tcommon\t/x\n") else { assert false; return }
+    assert older.stopped[0].marks[0].method == "GET"
     assert parse_progress("/x", "") is .None && parse_progress("/x", "hello") is .None
     let _ = parse_progress("/x", "vein resume 1\ndone 12\nmark x\ntarget a\ndone zz\n")
 }
@@ -57,4 +59,30 @@ test "progress files survive a round trip" {
 test "durations" {
     assert duration("90") == .Some(90) && duration("90s") == .Some(90) && duration("30m") == .Some(1800) && duration("2h") == .Some(7200)
     for bad in ["", "m", "0", "1x", "-5", "1.5h"] { assert duration(bad) is .None }
+}
+
+priv fn given(args: Vec<str>) -> vein.cli.Options fails { vein.cli.ParseError } { vein.cli.Options.from(vein.cli.parse(args)?) }
+
+test "a saved request fills in what the flags leave open" {
+    provide { std.sys.MemFs, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        std.sys.write_text("/r.txt", "POST /api/login?x=1 HTTP/1.1\r\nHost: a.com\r\nCookie: s=1\r\nX-Key: old\r\nUser-Agent: UA\r\nContent-Type: application/json\r\n\r\n{\"a\":1}\n")?
+        std.sys.write_text("/b.txt", "k=v\n")?
+        let o = given(["-rr", "/r.txt", "-H", "x-key: mine"])?
+        let t = template(mut o)?
+        assert o.targets == ["a.com"] && o.headers == ["x-key: mine", "Cookie: s=1"] && o.user_agent == "UA"
+        assert t.path == "/api/login" && t.probe.methods == ["POST"] && t.probe.body == "{\"a\":1}" && t.probe.body_type == "application/json"
+
+        let o = given(["-rr", "/r.txt", "-u", "b.com", "-x", "put,get", "-body", "@/b.txt", "-H", "Content-Type: text/plain"])?
+        let t = template(mut o)?
+        assert o.targets == ["b.com"] && t.probe.methods == ["GET", "PUT"] && t.probe.body == "k=v" && t.probe.body_type == ""
+
+        let o = given(["-u", "b.com", "-body", "{}"])?
+        let t = template(mut o)?
+        assert t.probe.methods == ["POST"] && t.probe.body_type == "application/json"
+
+        for bad in ["-rr /none", "-rr /b.txt", "-x all", "-body @/none"] {
+            let o = given(bad.split(" "))?
+            assert (try template(mut o)).is_err()
+        }
+    }
 }

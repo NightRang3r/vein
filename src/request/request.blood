@@ -1,0 +1,54 @@
+/// What discovery requests look like: their methods and body, by flag or from a saved request.
+namespace vein.request
+
+/// The shape of every discovery request. Fingerprinting always uses plain GET.
+pub struct Probe {
+    /// Upper case, GET first when it is among them.
+    pub methods: Vec<str>
+    pub body: str = ""
+    /// Content type of the body, empty for libcurl's form default or the user's own header.
+    pub body_type: str = ""
+}
+
+pub fn Probe.plain() -> Probe { Probe { methods: ["GET"] } }
+
+/// GET and HEAD go without the body, unless GET is all there is.
+pub fn Probe.body_for(p: Probe, method: str) -> str {
+    if method == "HEAD" || (method == "GET" && p.methods.len() > 1) { "" } else { p.body.clone() }
+}
+
+/// Whether any request may be refused for what its body says.
+pub fn Probe.writes(p: Probe) -> bool { p.methods.any({ m => m != "GET" && m != "HEAD" && m != "OPTIONS" }) }
+
+pub struct BadMethod { pub text: str }
+
+/// Upper-cased and without repeats. Names have to be spelled out, so nobody sends DELETE by accident.
+pub fn methods(given: Vec<str>) -> Vec<str> fails { BadMethod } {
+    let out: Vec<str> = []
+    for g in given {
+        let m = g.upper()
+        if m.len() > 20 || m == "ALL" || m == "CONNECT" || !is_name(m) { fail BadMethod { text: g.clone() } }
+        vein.text.push_unique(mut out, m)
+    }
+    if !out.contains("GET") { return out }
+    let sorted: Vec<str> = ["GET"]
+    for m in out { vein.text.push_unique(mut sorted, m) }
+    sorted
+}
+
+fn is_name(m: str) -> bool {
+    for b in std.bytes.of_str(m) { if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false } }
+    !m.is_empty()
+}
+
+/// The content type a body speaks for, empty when it could be a form.
+pub fn guess_type(body: str) -> str {
+    let text = body.trim()
+    if text.starts_with("{") || text.starts_with("[") { "application/json" } else if text.starts_with("<") { "application/xml" } else { "" }
+}
+
+/// Without the line break editors add at the end of a file.
+pub fn without_break(body: str) -> str {
+    let cut = if body.ends_with("\r\n") { 2u64 } else if body.ends_with("\n") { 1 } else { 0 }
+    vein.text.slice(body, 0, body.len() - cut)
+}

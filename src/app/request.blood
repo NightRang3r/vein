@@ -1,0 +1,67 @@
+/// Turning `-method`, `-body` and `-request` into what every discovery request looks like.
+namespace vein.app
+
+/// A saved request, filled into the options it stands for.
+pub struct Template {
+    pub probe: vein.request.Probe
+    /// The saved request's own path, empty without one.
+    pub path: str = ""
+}
+
+priv fn read_part(flag: str, path: str) -> str needs { std.sys.Fs } fails { Halt } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { fail halt("could not read -$flag file $path as text") }
+    t
+}
+
+priv fn names_header(headers: Vec<str>, name: str) -> bool {
+    headers.any({ h => vein.text.before(vein.text.before(h, ":"), ";").trim().lower() == name })
+}
+
+/// Flags win over the saved request, which adds its headers, and its host when no target is given.
+pub fn template(mut o: vein.cli.Options) -> Template needs { std.sys.Fs } fails { Halt } {
+    let out = Template { probe: vein.request.Probe.plain() }
+    let own_type = names_header(o.headers, "content-type")
+    let body = o.body.clone()
+    if body.starts_with("@") { body = vein.request.without_break(read_part("body", vein.text.tail(body, 1))?) }
+    if body.contains("\0") { fail halt("-body has binary data, which vein can't send") }
+    let named = o.methods.clone()
+    if !o.request.is_empty() {
+        let raw = match try vein.request.parse(read_part("request", o.request)?) {
+            .Ok(r) => r,
+            .Err(bad) => { fail halt("-request ${o.request} ${bad.why}") }
+        }
+        let mine = o.headers.clone()
+        for h in raw.headers {
+            let name = vein.text.before(vein.text.before(h, ":"), ";").lower()
+            if !names_header(mine, name) { o.headers.push(h.clone()) }
+        }
+        if o.user_agent.is_empty() { o.user_agent = raw.user_agent.clone() }
+        if named.is_empty() { named.push(raw.method.clone()) }
+        if body.is_empty() { body = raw.body.clone() }
+        out.probe.body_type = raw.content_type.clone()
+        out.path = vein.text.before(raw.path, "?")
+        if o.targets.is_empty() && o.list.is_empty() {
+            if raw.host.is_empty() { fail halt("-request ${o.request} names no host, use -u to give the target") }
+            o.targets.push(raw.host.clone())
+        }
+    }
+    if named.is_empty() { named.push(if body.is_empty() { "GET" } else { "POST" }) }
+    out.probe.methods = match try vein.request.methods(named) {
+        .Ok(all) => all,
+        .Err(bad) => { fail halt("invalid -method \"${vein.console.printable(bad.text, 40)}\", name each one, like GET,POST") }
+    }
+    if own_type { out.probe.body_type = "" } else if out.probe.body_type.is_empty() { out.probe.body_type = vein.request.guess_type(body) }
+    out.probe.body = body
+    out
+}
+
+/// Says what goes out when it isn't plain GET.
+pub fn announce(p: vein.request.Probe) needs { vein.console.Console } {
+    if p.methods == ["GET"] && p.body.is_empty() { return }
+    let body = if p.body.is_empty() { "" } else { " with a body of ${p.body.len()} bytes" }
+    vein.console.info("Requesting every path with ${std.text.join(p.methods, ", ")}$body")
+    let risky: Vec<str> = []
+    for m in p.methods { if m == "PUT" || m == "PATCH" || m == "DELETE" { risky.push(m.clone()) } }
+    if !risky.is_empty() { vein.console.warn("${std.text.join(risky, ", ")} can change or remove data on the target, -exclude-path keeps paths out") }
+}

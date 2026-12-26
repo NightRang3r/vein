@@ -1,7 +1,8 @@
 /// An in-memory target for tests: a route table instead of a network.
 namespace vein.http
 
-/// `path` matches the whole path; a leading `*` matches any path with that ending.
+/// `path` matches the whole path; a leading `*` matches any path with that ending, a leading method
+/// and a space only requests with that method.
 pub struct Route {
     pub path: str
     pub reply: Response
@@ -38,7 +39,7 @@ priv fn Site.answer(s: Site, req: Request) -> Response {
     let path = path_of(req.url)
     let hit: Response = s.fallback.clone()
     for r in s.routes {
-        let matched = if r.path.contains("://") { r.path == req.url } else if r.path.starts_with("*") { path.ends_with(r.path[1..]) } else { r.path == path }
+        let matched = if r.path.contains("://") { r.path == req.url } else if r.path.contains(" ") { r.path == "${req.method} $path" } else if r.path.starts_with("*") { path.ends_with(r.path[1..]) } else { r.path == path }
         if matched {
             hit = r.reply.clone()
             break

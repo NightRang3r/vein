@@ -18,15 +18,17 @@ priv fn read_options(args: Vec<str>) -> vein.cli.Options needs { std.sys.Env, st
 
 priv fn seconds(ms: u64) -> str { if ms < 1000 { "${ms}ms" } else { "${ms / 1000}.${ms % 1000 / 100}s" } }
 
-priv fn work(o: vein.cli.Options) needs {
+priv fn work(asked: vein.cli.Options) needs {
     vein.console.Console, vein.http.Curl, vein.http.Mem, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.sys.Clock, std.sys.Signals
 } fails { Halt } {
+    let o = asked.clone()
     if !o.auth.is_empty() { return save_key(o.auth)? }
     if o.ai_list { return show_providers()? }
     let library = library_dir(o)
     if o.wordlist_list { return show_lists(library) }
+    let template = if o.tech_list { Template { probe: vein.request.Probe.plain() } } else { template(mut o)? }
     if o.update || !o.tech_list { prepare_library(o, library)? }
-    if o.update && o.targets.is_empty() && o.list.is_empty() { return }
+    if o.update && o.targets.is_empty() && o.list.is_empty() && o.request.is_empty() { return }
     let signatures = signatures(o.signatures)?
     let wappalyzer = wappalyzer(library)
     if o.tech_list { return show_techs(signatures, wappalyzer) }
@@ -35,7 +37,7 @@ priv fn work(o: vein.cli.Options) needs {
         let bare = vein.text.before(id, ":").lower()
         if !signatures.any({ s => s.id == bare }) && !wappalyzer.apps.any({ a => vein.wappalyzer.id_of(a.name) == bare }) { fail halt("unknown technology \"$bare\", see -tech-list") }
     }
-    let rules = match try rules(o) {
+    let rules = match try rules(o, template.probe) {
         .Ok(r) => r,
         .Err(bad) => { fail halt("invalid range \"${bad.text}\", expected something like 200,300-399") }
     }
@@ -59,7 +61,7 @@ priv fn work(o: vein.cli.Options) needs {
 
     let started = std.sys.Clock.now()
     let plan = Plan {
-        options: o.clone(), rules, signatures, ai, wappalyzer, lists: lists(o, library), excluded,
+        options: o.clone(), rules, signatures, ai, wappalyzer, lists: lists(o, library), excluded, template,
         deadline: if limit is .Some(s) { started + s * 1_000_000_000 } else { 0 }, resumed: earlier.stopped.clone(),
     }
     let config = http_config(o, plan.excluded)
@@ -67,6 +69,7 @@ priv fn work(o: vein.cli.Options) needs {
     let output = o.output.clone()
     let scans = !o.fp_only && !o.words_only
     let progress = Progress { path: if resumed { o.resume.clone() } else { "${vein.settings.dir()}/resume/${vein.wordlist.encode(targets[0].host).replace(":", "_")}-${std.sys.Clock.wall().ns / 1_000_000_000}.txt" }, finished: earlier.finished.clone() }
+    if scans { announce(plan.template.probe) }
     let total: u64 = 0
     let over = false
     provide { vein.http.Http.Live(move config), vein.report.Sink.Live(report, move output) } {

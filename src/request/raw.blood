@@ -1,0 +1,79 @@
+/// Reading a request saved from Burp or a similar proxy.
+namespace vein.request
+
+pub struct Raw {
+    pub method: str
+    /// Host with its scheme when the request line had one, empty when the request names no host.
+    pub host: str = ""
+    /// Path and query as sent.
+    pub path: str = "/"
+    /// Lines to send along, without what belongs to that one request or connection.
+    pub headers: Vec<str> = []
+    pub user_agent: str = ""
+    pub content_type: str = ""
+    pub body: str = ""
+}
+
+pub struct BadRequest { pub why: str }
+
+/// Set by the transport, or would make a server answer `304` or a part of the page.
+const DROPPED: [str; 17] = ["content-length", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "http2-settings", "expect", "accept-encoding", "if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range", "range"]
+
+/// Where the headers end and the body starts. Lines may end in CRLF or, after an editor, in LF.
+priv fn split(text: str) -> (str, str) {
+    let crlf = text.find("\r\n\r\n") ?? text.len()
+    let lf = text.find("\n\n") ?? text.len()
+    if crlf == text.len() && lf == text.len() { return (text.clone(), "") }
+    if crlf < lf { (vein.text.slice(text, 0, crlf), vein.text.tail(text, crlf + 4)) } else { (vein.text.slice(text, 0, lf), vein.text.tail(text, lf + 2)) }
+}
+
+pub fn parse(text: str) -> Raw fails { BadRequest } {
+    let start: u64 = 0
+    while start < text.len() && std.text.is_ascii_space(text.byte(start)) { start += 1 }
+    let whole = vein.text.tail(text, start)
+    if whole.starts_with("<") { fail BadRequest { why: "is XML, save the request with 'Copy to file' instead of 'Save item'" } }
+    if whole.contains("\0") { fail BadRequest { why: "has a binary body, which vein can't send" } }
+    let (head, body) = split(whole)
+    let lines = [l.trim() for l in head.lines()]
+    let first = if lines.is_empty() { "" } else { lines[0].clone() }
+    let method = vein.text.before(first, " ")
+    let rest = vein.text.after(first, " ").trim()
+    let url = vein.text.before(rest, " ")
+    if !is_name(method) || !(url.starts_with("/") || url.contains("://") || url == "*") {
+        fail BadRequest { why: "doesn't start with a request line like 'POST /login HTTP/1.1'" }
+    }
+    let out = Raw { method: method.upper() }
+    if url.contains("://") {
+        let bare = vein.text.after(url, "://")
+        let host = vein.text.before(vein.text.before(bare, "/"), "?")
+        out.host = "${vein.text.before(url, "://")}://$host"
+        let path = vein.text.tail(bare, host.len())
+        if path.starts_with("/") { out.path = path }
+    } else if url != "*" {
+        out.path = url
+    }
+    let declared: Option<u64> = .None
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        let colon = line.find(":") ?? 0
+        // HTTP/2 pseudo headers start with a colon.
+        if colon == 0 { continue }
+        let name = vein.text.slice(line, 0, colon).trim()
+        let value = vein.text.tail(line, colon + 1).trim()
+        let low = name.lower()
+        if low == "content-length" { declared = (try std.num.parse_u64(value)).ok() }
+        if low == "host" {
+            if out.host.is_empty() { out.host = value }
+        } else if low == "user-agent" {
+            out.user_agent = value
+        } else if low == "content-type" {
+            out.content_type = value
+        } else if !DROPPED.any({ d => d == low }) {
+            // libcurl takes `Name:` as a request to leave the header out.
+            out.headers.push(if value.is_empty() { "$name;" } else { "$name: $value" })
+        }
+    }
+    let exact = declared is .Some(n) && n == body.len()
+    out.body = if exact || out.content_type.lower().starts_with("multipart/") { body } else { without_break(body) }
+    out
+}
