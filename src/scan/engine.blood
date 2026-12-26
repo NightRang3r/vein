@@ -409,7 +409,24 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         e.accept(job, r)
         return
     }
+    if r.status >= 300 && r.status < 400 {
+        let to = e.location(job.path, r)
+        if drops_ending(job.path, to) {
+            if to != "/" && to != e.target.base { e.jump(Batch { dir: "/", name: job.source.clone(), words: [to], absolute: true, depth: job.depth, hops: job.hops }) }
+            return
+        }
+    }
     e.judge(job, r)
+}
+
+/// Some servers send every `/x.html` to `/x` and every `/x/index` to `/x`, whether it exists or
+/// not. Only the shorter address can tell.
+pub fn drops_ending(path: str, location: str) -> bool {
+    let to = if location.ends_with("/") { vein.text.slice(location, 0, location.len() - 1) } else { location.clone() }
+    if location.is_empty() || path.contains("?") || !path.starts_with(to) { return false }
+    let rest = vein.text.tail(path, to.len())
+    let ending = if rest == "/index" { "" } else if rest.starts_with("/index.") { vein.text.tail(rest, 6) } else { rest.clone() }
+    ending.is_empty() && !rest.is_empty() || [".html", ".htm", ".php", ".aspx", ".asp", ".jsp"].any({ x => x == ending })
 }
 
 /// Some routes match by prefix or react to a word in the name, so `/login.bak` answers without a
