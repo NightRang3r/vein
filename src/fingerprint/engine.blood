@@ -203,15 +203,16 @@ pub fn run(t: vein.target.Target, mut b: Board, level: u64) -> Profile needs { v
 }
 
 /// Adds what another page shows to a profile, and answers why it couldn't be read. Paths only
-/// count when the page is on the target itself.
+/// count when the page is on the target itself or names it, as a front end names its API.
 pub fn Profile.also(mut p: Profile, t: vein.target.Target, page: vein.target.Hop, mut b: Board, level: u64) -> str needs { vein.http.Http, std.sys.Random } {
     let more = run_from(page.target, page.path, mut b, level)
     if !more.error.is_empty() { return more.error }
     p.techs = more.techs
     for w in more.words { vein.text.push_unique(mut p.words, w) }
-    if page.target.origin() == t.origin() {
+    let here = page.target.origin() == t.origin()
+    if here || more.hosts.contains(t.hostname()) { absorb(mut p.paths, more.paths) }
+    if here {
         absorb(mut p.paths, [page.path.clone()])
-        absorb(mut p.paths, more.paths)
         absorb(mut p.hosts, more.hosts)
         p.case_insensitive = p.case_insensitive || more.case_insensitive
     }

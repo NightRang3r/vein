@@ -84,9 +84,10 @@ test "another page adds its technologies, and its paths when it is on the target
         .with("https://a.test/", html(200, "nginx", "<title>Static</title>"))
         .with("https://a.test/app/login", html(200, "nginx", "<title>App</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><a href=\"/app/inner\">s</a>"))
         .with("https://b.test/app/login", html(200, "nginx", "<title>App</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><a href=\"/app/inner\">s</a>"))
+        .with("https://ui.a.test/", html(200, "nginx", "<meta name=\"generator\" content=\"WordPress 6.4.2\"><script>api='https://a.test/';go('/app/inner')</script>"))
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
         let t = vein.target.parse("https://a.test")?
-        for (url, same) in [("/app/login", true), ("https://b.test/app/login", false)] {
+        for (url, same) in [("/app/login", true), ("https://b.test/app/login", false), ("https://ui.a.test/", true)] {
             let b = Board.new(parse_signatures(BUILTIN)?)
             let p = run(t, mut b, 2)
             assert !p.has("wordpress")

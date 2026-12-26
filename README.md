@@ -35,6 +35,12 @@ When the front page redirects, vein scans where it leads, as long as that is the
 
 `vein -h` lists every flag, `-v` shows the evidence behind each technology.
 
+An API says little about itself, but its front end often names its routes. `-tu` uses them when that page mentions the target's host:
+
+```sh
+vein -u https://api.example.com -tu https://app.example.com
+```
+
 ## Your own lists per technology
 
 `-tw` adds your lists, and `-te` your extensions, only on targets where the technology is found. They go best into `~/.config/vein/config.yaml`, so every scan uses them:
