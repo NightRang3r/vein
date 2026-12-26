@@ -60,6 +60,12 @@ test "robots and sitemap" {
     assert sitemap_paths(t, "<url><loc>https://a.com/x</loc></url><loc>https://b.com/y</loc>") == ["/x"]
 }
 
+test "hosts of the same domain" {
+    let js = "a=\"https://API.acme.co.uk/v1\",b='wss://live.acme.co.uk:8443',c='https://acme.co.uk',d='https://notacme.co.uk/',e='https://shop.acme.co.uk/x',f='https://api.acme.co.uk',g='://"
+    assert sibling_hosts(vein.target.parse("https://shop.acme.co.uk")?, js) == ["api.acme.co.uk", "live.acme.co.uk", "acme.co.uk"]
+    assert sibling_hosts(vein.target.parse("http://10.0.0.1")?, "http://9.0.0.1/").is_empty() && sibling_hosts(vein.target.parse("http://localhost:1")?, js).is_empty()
+}
+
 test "entities" {
     assert decode_entities("A &#8250; B &rsaquo; C &amp;&#x41;; & &bogus; &#xZZ; &#0;") == "A \u{203a} B \u{203a} C &A; & &bogus; &#xZZ; &#0;"
 }

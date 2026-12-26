@@ -93,6 +93,7 @@ priv fn describe(p: vein.fingerprint.Profile) needs { vein.console.Console } {
     for t in p.techs { vein.console.verbose("${t.name}: ${std.text.join(t.evidence, "; ")}") }
     if !p.favicon.is_empty() { vein.console.verbose("Favicon hash: ${p.favicon}") }
     if p.case_insensitive { vein.console.info("Paths ignore case, skipping case variants") }
+    if !p.hosts.is_empty() { vein.console.info("Its pages also use ${std.text.join(p.hosts, ", ")}, which only -u scans") }
     if !p.paths.is_empty() { vein.console.info("The target mentions ${p.paths.len()} paths") }
 }
 
@@ -149,6 +150,15 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
         if !profile.error.is_empty() {
             vein.console.error("Could not connect to ${t.root()}: ${profile.error}")
             return Outcome { reached: false }
+        }
+        if !o.tech_url.is_empty() && t.redirect(t.base, o.tech_url) is .Some(page) {
+            // The target's folder means nothing on another host.
+            if page.target.origin() != t.origin() { page.target.base = "/" }
+            let shown = page.target.at(page.path)
+            vein.console.info("Fingerprinting $shown as well")
+            let why = profile.also(t, page, mut board, o.fp_level)
+            if !why.is_empty() { vein.console.warn("Could not fingerprint $shown: $why") }
+            if vein.stop.requested() { return Outcome { reached: false } }
         }
         describe(profile)
     }

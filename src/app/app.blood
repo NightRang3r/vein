@@ -33,9 +33,16 @@ priv fn work(asked: vein.cli.Options) needs {
     let wappalyzer = wappalyzer(library)
     if o.tech_list { return show_techs(signatures, wappalyzer) }
 
-    for id in o.tech {
+    let lists = lists(o, library)?
+    let ids = o.tech.clone()
+    for l in lists.tech_lists { ids.push(l.0.clone()) }
+    for x in lists.tech_extensions { ids.push(x.0.clone()) }
+    for id in ids {
         let bare = vein.text.before(id, ":").lower()
         if !signatures.any({ s => s.id == bare }) && !wappalyzer.apps.any({ a => vein.wappalyzer.id_of(a.name) == bare }) { fail halt("unknown technology \"$bare\", see -tech-list") }
+    }
+    if !o.tech_url.is_empty() && !["/", "http://", "https://"].any({ s => o.tech_url.starts_with(s) }) {
+        fail halt("invalid -tech-url \"${o.tech_url}\", expected a full url or a path that starts with /")
     }
     let rules = try { rules(o, template.probe)? } catch {
         vein.scan.BadRange { text } => { fail halt("invalid range \"$text\", expected something like 200,300-399") }
@@ -61,7 +68,7 @@ priv fn work(asked: vein.cli.Options) needs {
 
     let started = std.sys.Clock.now()
     let plan = Plan {
-        options: o.clone(), rules, signatures, ai, wappalyzer, lists: lists(o, library), excluded, template, resumed: earlier.stopped.clone(),
+        options: o.clone(), rules, signatures, ai, wappalyzer, lists, excluded, template, resumed: earlier.stopped.clone(),
     }
     let scans = !o.fp_only && !o.words_only
     let path = if resumed { o.resume.clone() } else { "${vein.settings.dir()}/resume/${vein.wordlist.encode(targets[0].host).replace(":", "_")}-${std.sys.Clock.wall().ns / 1_000_000_000}.txt" }

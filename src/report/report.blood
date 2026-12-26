@@ -44,6 +44,7 @@ struct ProfileRow {
     favicon: str
     tech: Vec<TechRow>
     certificate_names: Vec<str>
+    hosts: Vec<str>
     paths: Vec<str>
 }
 
@@ -173,6 +174,6 @@ pub fn profile_json(t: vein.target.Target, p: vein.fingerprint.Profile) -> str n
         timestamp: std.time.format_rfc3339(std.sys.Clock.wall()), url: t.root(), status_code: p.status, title: p.title.clone(),
         webserver: p.server.clone(), ip: p.ip.clone(), protocol: p.protocol.clone(), favicon: p.favicon.clone(),
         tech: [TechRow { id: x.id.clone(), name: x.name.clone(), version: x.version.clone(), category: x.category.clone(), confidence: x.confidence, evidence: x.evidence.clone() } for x in p.techs],
-        certificate_names: p.cert_names.clone(), paths: p.paths.clone(),
+        certificate_names: p.cert_names.clone(), hosts: p.hosts.clone(), paths: p.paths.clone(),
     })
 }

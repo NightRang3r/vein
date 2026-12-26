@@ -22,6 +22,7 @@ vein -u example.com -wo > words.txt            # only write the wordlist it woul
 vein -l targets.txt -j -o found.jsonl -silent  # many targets, 10 at a time, JSON lines
 cat targets.txt | vein -rl 50 -r -d 2          # recursive, 50 requests per second
 vein -u example.com -t laravel -e php          # tell it what you already know
+vein -u example.com -tu /app/login             # fingerprint this page too, when the front page says little
 vein -u example.com -w my.txt,wordpress        # your lists, plus paths the site mentions (-na for lists only)
 vein -u example.com -ep /admin/delete,logout   # never request these, or anything below them
 vein -u example.com -mt 30m                    # stop after 30 minutes and save the progress
@@ -33,6 +34,20 @@ vein -rr login.txt                             # like a request saved from Burp
 When the front page redirects, vein scans where it leads, as long as that is the same host or its `www.` twin (`http` to `https` included). `-fr` allows any other host, which then gets your `-H` headers too, so check that you may test it. Certificates of targets are never verified.
 
 `vein -h` lists every flag, `-v` shows the evidence behind each technology.
+
+## Your own lists per technology
+
+`-tw` adds your lists, and `-te` your extensions, only on targets where the technology is found. They go best into `~/.config/vein/config.yaml`, so every scan uses them:
+
+```yaml
+tech-wordlist:
+  - flask=~/lists/flask.txt
+  - java=~/lists/java.txt,seclists/JavaServlets-Common.fuzz.txt
+tech-extensions:
+  - java=jspx,jsf
+```
+
+On the command line that is `-tw flask=my.txt -te java=jspx,jsf`. `vein -tl` lists the names of all technologies. Your lists come right after the paths the target mentions. `-w` and `-e` replace the automatic choice, and these with it.
 
 ## Methods, bodies and saved requests
 
@@ -103,8 +118,10 @@ Downloads follow `https_proxy`, not `-proxy`, which is for the target.
 
    vein has no browser, so Wappalyzer's rules for JavaScript variables only see what inline scripts assign, and its rules on DOM properties and computed CSS are skipped.
 
+   Other hosts of the same domain that pages and scripts name, like the API behind a front end, are listed but never requested.
+
    Independent evidence is combined into a confidence. Technologies from 50% up count.
-2. **Select**, best matches first: paths the target mentions, variants of those (parent directories, source maps, other API versions), AI paths, product lists, language lists, exposures, names from the host, words from the front page, general lists, then the matching SecLists files, shortest first.
+2. **Select**, best matches first: paths the target mentions, variants of those (parent directories, source maps, other API versions), AI paths, product lists, language lists, exposures, names from the host, words from the front page, general lists, then the matching SecLists files, shortest first. Where the target really serves `.aspx`, `.jsp`, `.asp` or `.cfm` pages, about 4,500 common words are tried with that extension too.
 3. **Scan and adapt**
    - Anything that looks like a hit is compared with made-up names of the same kind in the same directory, so soft 404s, single-page apps and login walls stay out.
    - Directory listings are read to the bottom. With `-r`, no names are guessed inside them.

@@ -14,6 +14,9 @@ pub struct Source {
 pub struct Options {
     pub only: Vec<str> = []
     pub append: Vec<str> = []
+    /// The user's own lists and extensions, each for one technology id.
+    pub tech_lists: Vec<(str, str)> = []
+    pub tech_extensions: Vec<(str, str)> = []
     pub exclude: Vec<str> = []
     pub extensions: Vec<str> = []
     /// A SecLists checkout, or a directory laid out like one.
@@ -52,6 +55,22 @@ pub fn extensions_for(p: vein.fingerprint.Profile) -> Vec<(str, str)> {
         for e in ["php", "aspx", "jsp", "html"] { out.push((e.clone(), "no language identified")) }
     }
     out
+}
+
+/// Page extensions with too few names in the other lists, and the technology that serves them.
+const PAGES: [(str, str); 4] = [("aspx", "aspnet"), ("jsp", "java"), ("asp", "asp"), ("cfm", "coldfusion")]
+
+/// Whether the target really serves pages with this extension. Newer ASP.NET and Java sites often
+/// have none, so knowing the language is not enough.
+priv fn serves(p: vein.fingerprint.Profile, ext: str, tech: str) -> bool {
+    if p.paths.any({ x => x.lower().ends_with(".$ext") }) { return true }
+    let .Some(at) = p.techs.find_index({ t => t.id == tech }) else { return false }
+    p.techs[at].evidence.any({ e => e == "requested" || e.lower().contains(".$ext") || e.contains("x-aspnet-version") || e.contains("__VIEWSTATE") || e.ends_with("x-powered-by JSP") })
+}
+
+/// Checks that every list given for a technology can be read, before any target needs it.
+pub fn check(o: Options) needs { std.sys.Fs } fails { BadList } {
+    for l in o.tech_lists { let _ = named(l.1, o.seclists, [], false)? }
 }
 
 priv fn api_signal(p: vein.fingerprint.Profile, host: str) -> str {
@@ -131,6 +150,15 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
         let rooted = !ANYWHERE.any({ a => a == tag }) || file == "quickhits.txt"
         if !words.is_empty() { out.push(Source { rooted, ..source(name, reason, words) }) }
     }
+    let bare: Vec<str> = []
+    for w in split_file(read_seclists(dir, "common.txt")) {
+        if !w.contains(".") && !w.contains("/") && !w.contains("?") { bare.push(w.clone()) }
+    }
+    for page in PAGES {
+        let (ext, tech) = page.clone()
+        if bare.is_empty() || !extensions.contains(ext) || !serves(p, ext, tech) { continue }
+        out.push(source("common.$ext", "target serves .$ext pages", ["$w.$ext" for w in bare]))
+    }
     out.sort_by { a, b => a.words.len().cmp(b.words.len()) }
     out
 }
@@ -142,6 +170,10 @@ const ANYWHERE: [str; 9] = ["any", "api", "php", "java", "golang", "rails", "per
 /// earlier sources plus the new ones, under stable names.
 pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> Vec<Source> needs { std.sys.Fs } fails { BadList } {
     let suggested = extensions_for(p)
+    for x in o.tech_extensions {
+        let ext = x.1.replace(".", "")
+        if p.has(x.0) && !suggested.any({ s => s.0 == ext }) { suggested.push((ext, x.0.clone())) }
+    }
     let explicit = !o.extensions.is_empty()
     let extensions: Vec<str> = if explicit { [e.replace(".", "") for e in o.extensions] } else { [s.0.clone() for s in suggested] }
     let out: Vec<Source> = []
@@ -163,6 +195,14 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
     let auto: Vec<Source> = []
     auto.push(observed)
     if o.mutations { auto.push(Source { name: "derived", reason: "variants of mentioned paths", words: derive(p.paths), absolute: true }) }
+    for l in o.tech_lists {
+        let .Some(at) = p.techs.find_index({ t => t.id == l.0 }) else { continue }
+        let own = named(l.1, o.seclists, extensions, explicit)?
+        // Two technologies may each have a list with the same file name.
+        own.name = "${l.0}:${own.name}"
+        own.reason = "yours for ${p.techs[at].name}"
+        auto.push(own)
+    }
     let all = catalog()
     for tier in [Tier.Specific, Tier.Language, Tier.Exposure, Tier.General] {
         for tech in ranked {

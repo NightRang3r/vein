@@ -101,3 +101,8 @@ test "the first reason to stop stays" {
         assert vein.stop.Stop.why() == .TimeUp && vein.stop.Stop.why().text() == "the time limit is up"
     }
 }
+
+test "values per technology" {
+    assert by_tech("te", ["Java=jsp", "do", "php=phtml"])? == [("java", "jsp"), ("java", "do"), ("php", "phtml")]
+    for bad in ["jsp", "java=", "=x"] { assert (try by_tech("te", [bad.clone()])).is_err() }
+}

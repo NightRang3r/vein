@@ -78,3 +78,21 @@ test "only links on the target name its language" {
     b.observe_links(html_links(t, Page.from(html(200, "x", "<a href='/Default.aspx?x=1'>"), "/")))
     assert b.verdict()[0].id == "aspnet"
 }
+
+test "another page adds its technologies, and its paths when it is on the target" {
+    let site = vein.http.Site { fallback: html(404, "nginx", "gone") }
+        .with("https://a.test/", html(200, "nginx", "<title>Static</title>"))
+        .with("https://a.test/app/login", html(200, "nginx", "<title>App</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><a href=\"/app/inner\">s</a>"))
+        .with("https://b.test/app/login", html(200, "nginx", "<title>App</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><a href=\"/app/inner\">s</a>"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let t = vein.target.parse("https://a.test")?
+        for (url, same) in [("/app/login", true), ("https://b.test/app/login", false)] {
+            let b = Board.new(parse_signatures(BUILTIN)?)
+            let p = run(t, mut b, 2)
+            assert !p.has("wordpress")
+            let .Some(page) = t.redirect("/", url) else { assert false; return }
+            assert p.also(t, page, mut b, 2) == ""
+            assert p.has("wordpress") && p.title == "Static" && p.paths.contains("/app/inner") == same
+        }
+    }
+}

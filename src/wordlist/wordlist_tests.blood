@@ -117,3 +117,35 @@ test "product lists stay at the root" {
         }
     }
 }
+
+test "lists and extensions of the user's own follow the technology" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/f.txt", "mine\nx.%EXT%\n")?
+        let t = vein.target.parse("http://a.com")?
+        let o = Options { tech_lists: [("flask", "/f.txt"), ("php", "/f.txt")], tech_extensions: [("flask", ".wsgi")] }
+        check(o)?
+        let got = plan(t, vein.fingerprint.Profile { techs: [tech("flask", "framework")] }, o)?
+        assert got[0].name == "flask:f.txt" && got[0].words == ["mine", "x.wsgi"]
+        assert names(got).contains("names.wsgi") && !names(got).contains("php:f.txt")
+        assert !names(plan(t, vein.fingerprint.Profile {}, o)?).any({ n => n.contains("f.txt") || n == "names.wsgi" })
+        o.tech_lists = [("flask", "/none")]
+        assert (try check(o)).is_err()
+    }
+}
+
+test "common words get an extension only when the target serves it" {
+    provide { std.sys.MemFs } {
+        let root = "/lib/SecLists/Discovery/Web-Content"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text("$root/common.txt", "admin\nx.php\na/b\n")?
+        let t = vein.target.parse("http://a.com")?
+        let o = Options { seclists: "/lib/SecLists" }
+        let dotnet = tech("aspnet", "language")
+        assert !names(plan(t, vein.fingerprint.Profile { techs: [dotnet.clone()] }, o)?).contains("common.aspx")
+        dotnet.evidence = ["behaviour .aspx refused differently"]
+        let got = plan(t, vein.fingerprint.Profile { techs: [dotnet] }, o)?
+        let .Some(at) = got.find_index({ s => s.name == "common.aspx" }) else { assert false; return }
+        assert got[at].words == ["admin.aspx"]
+        assert names(plan(t, vein.fingerprint.Profile { techs: [tech("java", "language")], paths: ["/x.jsp"] }, o)?).contains("common.jsp")
+    }
+}

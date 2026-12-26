@@ -11,12 +11,15 @@ pub struct Options {
     pub fp_only: bool
     pub no_fingerprint: bool
     pub tech: Vec<str>
+    pub tech_url: str
     pub signatures: Vec<str>
     pub tech_list: bool
     pub wordlists: Vec<str>
     pub append: Vec<str>
+    pub tech_wordlists: Vec<str>
     pub exclude: Vec<str>
     pub extensions: Vec<str>
+    pub tech_extensions: Vec<str>
     pub seclists: str
     pub max_words: u64
     pub mutations: bool
@@ -88,12 +91,15 @@ pub fn Options.from(v: Values) -> Options {
         fp_only: v.on("fp-only"),
         no_fingerprint: v.on("no-fingerprint"),
         tech: v.list("tech"),
+        tech_url: v.text("tech-url"),
         signatures: v.list("signatures"),
         tech_list: v.on("tech-list"),
         wordlists: v.list("wordlist"),
         append: v.list("append-wordlist"),
+        tech_wordlists: v.list("tech-wordlist"),
         exclude: v.list("exclude-wordlist"),
         extensions: v.list("extensions"),
+        tech_extensions: v.list("tech-extensions"),
         seclists: v.text("seclists"),
         max_words: v.number("max-words"),
         mutations: !v.on("no-mutations"),

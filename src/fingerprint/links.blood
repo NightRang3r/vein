@@ -52,6 +52,34 @@ pub fn script_paths(body: str) -> Vec<str> {
     out
 }
 
+/// The domain a host is registered under, guessing at endings like `co.uk`. Empty for addresses and
+/// single names.
+priv fn registered(host: str) -> str {
+    let labels = host.split(".")
+    let n = labels.len()
+    if n < 2 || host.contains(":") || !std.text.is_ascii_alpha(labels[n - 1].byte(0)) { return "" }
+    let keep: u64 = if n > 2 && labels[n - 1].len() == 2 && labels[n - 2].len() <= 3 { 3 } else { 2 }
+    std.text.join([labels[i].clone() for i in n - keep..n], ".")
+}
+
+/// Other hosts of the target's own domain that a page or script names, like the API behind a front
+/// end.
+pub fn sibling_hosts(t: vein.target.Target, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let domain = registered(t.hostname())
+    if domain.is_empty() { return out }
+    let from: u64 = 0
+    while from < body.len() && out.len() < 50 {
+        let at = (body.find_from("://", from) ?? body.len()) + 3
+        if at >= body.len() { break }
+        let end = body.skip_bytes(at, { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' })
+        from = std.num.max(end, at)
+        let host = vein.text.slice(body, at, end).lower()
+        if host != t.hostname() && (host == domain || host.ends_with(".$domain")) { vein.text.push_unique(mut out, host) }
+    }
+    out
+}
+
 /// Same-origin paths a page links to, resolved against it.
 pub fn html_links(t: vein.target.Target, p: Page) -> Vec<str> {
     let out: Vec<str> = []

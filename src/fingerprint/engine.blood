@@ -12,6 +12,8 @@ pub struct Profile {
     pub favicon: str = ""
     /// Host names the certificate vouches for.
     pub cert_names: Vec<str> = []
+    /// Other hosts of the same domain that its pages and scripts name.
+    pub hosts: Vec<str> = []
     /// Paths the target itself mentions: links, scripts, robots.txt, sitemaps.
     pub paths: Vec<str> = []
     /// What the front page talks about, most used first.
@@ -50,9 +52,9 @@ priv fn absorb(mut paths: Vec<str>, more: Vec<str>) {
     }
 }
 
-/// Follows same-origin redirects from the front page, observing every hop.
-priv fn read_front(t: vein.target.Target, mut b: Board, mut out: Profile) -> Page needs { vein.http.Http } {
-    let path = t.base.clone()
+/// Follows same-origin redirects from the page at `start`, observing every hop.
+priv fn read_front(t: vein.target.Target, start: str, mut b: Board, mut out: Profile) -> Page needs { vein.http.Http } {
+    let path = start.clone()
     let page = Page { path: path.clone() }
     for hop in 0..MAX_HOPS {
         let r = vein.http.fetch(vein.http.Request { url: t.at(path), want_cert: hop == 0 && t.scheme == "https" })
@@ -80,6 +82,7 @@ priv fn read_front(t: vein.target.Target, mut b: Board, mut out: Profile) -> Pag
         let links = html_links(t, page)
         b.observe_links(links)
         absorb(mut out.paths, links)
+        absorb(mut out.hosts, sibling_hosts(t, r.body))
         absorb(mut out.paths, script_paths(r.body))
         let location = r.header("location")
         if r.status < 300 || r.status >= 400 || location.is_empty() { return page }
@@ -179,6 +182,7 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
         if sample.is_none() && r.length > 0 && !r.truncated { sample = .Some(i) }
         b.observe(Page { path: sources[i].clone(), headers: r.headers.clone() })
         absorb(mut out.paths, script_paths(r.body))
+        absorb(mut out.hosts, sibling_hosts(t, r.body))
         b.observe_script(r.body)
     }
     let .Some(i) = sample else { return }
@@ -195,8 +199,28 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
 
 /// Builds the target's profile. `level` 1 reads the front page, 2 adds probes, 3 adds scripts.
 pub fn run(t: vein.target.Target, mut b: Board, level: u64) -> Profile needs { vein.http.Http, std.sys.Random } {
+    run_from(t, t.base, mut b, level)
+}
+
+/// Adds what another page shows to a profile, and answers why it couldn't be read. Paths only
+/// count when the page is on the target itself.
+pub fn Profile.also(mut p: Profile, t: vein.target.Target, page: vein.target.Hop, mut b: Board, level: u64) -> str needs { vein.http.Http, std.sys.Random } {
+    let more = run_from(page.target, page.path, mut b, level)
+    if !more.error.is_empty() { return more.error }
+    p.techs = more.techs
+    for w in more.words { vein.text.push_unique(mut p.words, w) }
+    if page.target.origin() == t.origin() {
+        absorb(mut p.paths, [page.path.clone()])
+        absorb(mut p.paths, more.paths)
+        absorb(mut p.hosts, more.hosts)
+        p.case_insensitive = p.case_insensitive || more.case_insensitive
+    }
+    ""
+}
+
+priv fn run_from(t: vein.target.Target, start: str, mut b: Board, level: u64) -> Profile needs { vein.http.Http, std.sys.Random } {
     let out = Profile {}
-    let front = read_front(t, mut b, mut out)
+    let front = read_front(t, start, mut b, mut out)
     if !out.error.is_empty() { return out }
     if front.status < 300 { out.words = page_words(front) }
     if level >= 2 {

@@ -48,6 +48,7 @@ pub fn prepare_library(o: vein.cli.Options, dir: str) needs {
         if !o.seclists.is_empty() { return }
         let named = o.wordlists.clone()
         named.append_cloned(o.append)
+        for l in by_tech("tech-wordlist", o.tech_wordlists)? { named.push(l.1.clone()) }
         for name in named {
             let file = vein.text.after(name, "/")
             if !name.starts_with("seclists/") || (std.sys.Fs.exists(vein.library.list_path(dir, file)) ?? false) { continue }
@@ -68,11 +69,35 @@ pub fn wappalyzer(dir: str) -> vein.wappalyzer.Engine needs { std.sys.Fs, vein.c
     engine ?? vein.wappalyzer.Engine.empty()
 }
 
-pub fn lists(o: vein.cli.Options, dir: str) -> vein.wordlist.Options {
-    vein.wordlist.Options {
-        only: o.wordlists.clone(), append: o.append.clone(), exclude: o.exclude.clone(),
+/// Pairs from `id=value` items. One without an id belongs to the id before it, so that
+/// `java=a.txt,b.txt` works.
+pub fn by_tech(flag: str, items: Vec<str>) -> Vec<(str, str)> fails { Halt } {
+    let out: Vec<(str, str)> = []
+    let id = ""
+    for item in items {
+        if item.contains("=") { id = vein.text.before(item, "=").trim().lower() }
+        let value = if item.contains("=") { vein.text.after(item, "=").trim() } else { item.clone() }
+        if id.is_empty() || value.is_empty() { fail halt("invalid -$flag \"$item\", expected something like java=value") }
+        out.push((id.clone(), value))
+    }
+    out
+}
+
+/// Shells leave `~` alone after `=`, and configuration files never saw one.
+priv fn from_home(path: str) -> str needs { std.sys.Env } {
+    if path.starts_with("~/") { "${std.sys.Env.var_non_empty("HOME") ?? "~"}${vein.text.tail(path, 1)}" } else { path.clone() }
+}
+
+pub fn lists(o: vein.cli.Options, dir: str) -> vein.wordlist.Options needs { std.sys.Env, std.sys.Fs } fails { Halt } {
+    let tech_lists: Vec<(str, str)> = []
+    for l in by_tech("tech-wordlist", o.tech_wordlists)? { tech_lists.push((l.0.clone(), from_home(l.1))) }
+    let out = vein.wordlist.Options {
+        only: [from_home(w) for w in o.wordlists], append: [from_home(w) for w in o.append], exclude: o.exclude.clone(),
+        tech_lists, tech_extensions: by_tech("tech-extensions", o.tech_extensions)?,
         extensions: o.extensions.clone(), seclists: if o.seclists.is_empty() { vein.library.seclists_dir(dir) } else { o.seclists.clone() }, mutations: o.mutations, links: o.adaptive,
     }
+    if (try vein.wordlist.check(out)) is .Err(bad) { fail halt("wordlist ${bad.name}: ${bad.why}") }
+    out
 }
 
 pub fn excluded(o: vein.cli.Options) -> vein.target.Excluded fails { Halt } {
