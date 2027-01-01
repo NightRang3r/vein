@@ -1,0 +1,53 @@
+namespace vein.fingerprint
+
+priv fn mentioned(page: str, kind: str, body: str) -> Vec<str> fails { vein.target.BadTarget } {
+    mentioned_paths(vein.target.parse("https://a.com")?, page, vein.http.Response { status: 200, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: kind.clone() }] })
+}
+
+test "json replies give the paths on the target" {
+    let hal = "{\"_links\":{\"self\":{\"href\":\"/orders\"},\"next\":{\"href\":\"https://a.com/orders/page{?size}\",\"templated\":true},\"item\":{\"href\":\"items/7\"}},\"users_url\":\"https:\\/\\/a.com\\/users{/id}\",\"docs\":\"\\u002Fmanual?x=1\",\"cdn\":\"//a.com/lib/x\",\"away\":\"https://b.com/no\"}"
+    let want: Vec<str> = ["/orders/page", "/items/7", "/users", "/manual", "/lib/x"]
+    assert mentioned("/orders", "application/hal+json; charset=utf-8", hal)? == want
+    assert mentioned("/orders.json", "text/plain", "\u{feff} $hal")? == ["/orders", "/orders/page", "/items/7", "/users", "/manual", "/lib/x"]
+    assert mentioned("/orders.json", "text/html", hal)?.is_empty()
+    for end in 0..hal.len() { for p in mentioned("/orders", "application/json", vein.text.slice(hal, 0, end))? { assert want.contains(p) } }
+    let openid = "{\"issuer\":\"https://a.com\",\"token_endpoint\":\"https://a.com/oauth/token\",\"jwks_uri\":\"https://a.com/keys\",\"grant_types_supported\":[\"authorization_code\"]}"
+    assert mentioned("/.well-known/openid-configuration", "application/json", openid)? == ["/oauth/token", "/keys"]
+}
+
+test "strings with a slash that are no paths" {
+    let no = "{\"a\":\"01/02/2026\",\"b\":\"text/html\",\"c\":\"km/h\",\"d\":\"and/or\",\"e\":\"/\",\"f\":\"/h\",\"g\":\"/2026/01\",\"h\":\"// note\",\"i\":\"/^x$/\",\"j\":\"/9j/4AAQ+x=\",\"k\":\"/var/www/x.php\",\"l\":\"/a b\",\"m\":\"/caf\\u00e9\",\"n\":\"/x.png\",\"url\":\"my-post/one\",\"scope\":\"openid\",\"next\":\"abc\",\"href\":\"mailto:x@a.com\",\"o\":\"see /this\",\"/key\":1,\"p\":\"/users/*\",\"q\":\"Europe/Berlin\",\"r\":\"/cut"
+    assert mentioned("/x", "application/json", no)?.is_empty()
+}
+
+test "manifests" {
+    let app = "{\"name\":\"x\",\"start_url\":\"./index.php?pwa=1\",\"scope\":\"/app/\",\"icons\":[{\"src\":\"/i/a.png\",\"type\":\"image/png\"}],\"shortcuts\":[{\"name\":\"n\",\"url\":\"new/order\"}]}"
+    assert mentioned("/app/site.webmanifest", "application/octet-stream", app)? == ["/app/index.php", "/app/", "/app/new/order"]
+    assert mentioned("/manifest.json", "application/manifest+json", app)? == ["/index.php", "/app/", "/new/order"]
+    let build = "{\"files\":{\"main.js\":\"/static/js/main.1.js\",\"main.css\":\"/static/css/main.1.css\"},\"entrypoints\":[\"static/js/other.2.js\"]}"
+    assert mentioned("/asset-manifest.json", "application/json", build)? == ["/static/js/main.1.js", "/static/js/other.2.js"]
+}
+
+test "long lists and hostile json stay bounded" {
+    let items = std.text.join(["{\"url\":\"/shop/item$i\"}" for i in 0u64..1000], ",")
+    let got = mentioned("/list", "application/json", "{\"items\":[$items],\"next\":\"/list/2\"}")?
+    assert got.len() == MAX_ALIKE + 1 && got.contains("/list/2")
+    let apart = std.text.join(["\"/p$i/x\"" for i in 0u64..1000], ",")
+    assert mentioned("/list", "application/json", "[$apart]")?.len() == MAX_MENTIONED
+    for part in ["\"", "\"\\", "\"a\" ", "\"\\u", "[", "{\"href\":", "\"/\",", "\"\u{e9}\":", "\"/\u{e9}", "\"https://a.com\u{e9}\",", " "] {
+        for start in ["{", "[\"", "{\"href\":\""] { let _ = mentioned("/x", "application/json", "$start${part.repeat(200_000)}")? }
+    }
+}
+
+test "maps and api descriptions are left to their own readers" {
+    for body in ["{\"sourcesContent\":[\"x\"],\"a\":\"/no/x\"}", "{\"mappings\":\"\",\"sources\":[\"/no/x\"]}", "{\"openapi\":\"3\",\"paths\":{},\"a\":\"/no/x\"}"] { assert mentioned("/a.json", "application/json", body)?.is_empty() }
+}
+
+test "plain text gives the addresses on the target" {
+    let text = "Contact: mailto:x@a.com\nPolicy: https://a.com/policy.html.\nAck: <http://A.com/thanks>, (https://a.com/team/caf\u{e9}) https://b.com/no ftp://a.com/no\n://a.com/no /no/path https://a.com/ https://a.com https://a.com/last?x=1"
+    let want: Vec<str> = ["/policy.html", "/thanks", "/team/caf\u{e9}", "/last"]
+    assert mentioned("/.well-known/security.txt", "text/plain", text)? == want
+    for end in 0..text.len() { if text.is_char_boundary(end) { let _ = mentioned("/x", "text/plain", vein.text.slice(text, 0, end))? } }
+    for part in ["://", "https://", "\u{e9}://\u{e9}", "https://a.com/.?!", "https://a.com:"] { assert mentioned("/x", "text/plain", part.repeat(3000))?.len() <= 1 }
+    assert mentioned("/x", "text/plain", "https://a.com/x ${" ".repeat(70_000)}")?.is_empty()
+}

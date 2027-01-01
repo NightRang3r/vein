@@ -93,6 +93,7 @@ priv fn read_front(t: vein.target.Target, start: str, mut b: Board, mut out: Pro
         absorb(mut out.paths, links)
         absorb(mut out.hosts, sibling_hosts(t, r.body))
         absorb(mut out.paths, script_paths(t, r.body))
+        absorb(mut out.paths, mentioned_paths(t, path, r))
         let location = r.header("location")
         if r.status < 300 || r.status >= 400 || location.is_empty() { return page }
         let .Some(next) = t.resolve(path, location) else { return page }

@@ -3,13 +3,13 @@
 namespace vein.fingerprint
 
 /// The index of the quote that closes a JSON string, or the end of a text that was cut inside it.
-priv fn string_end(data: [u8], from: u64) -> u64 {
+fn string_end(data: [u8], from: u64) -> u64 {
     let i = from
     while i < data.len() && data[i] != '"' { i += if data[i] == '\\' { 2 } else { 1 } }
     std.num.min(i, data.len())
 }
 
-priv fn unescape(data: [u8]) -> std.bytes.Bytes {
+fn unescape(data: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(data.len())
     let i: u64 = 0
     while i < data.len() {

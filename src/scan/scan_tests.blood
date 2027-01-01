@@ -92,6 +92,40 @@ test "links, backups and new technologies extend the scan" {
     }
 }
 
+priv fn json_reply(body: str) -> vein.http.Response {
+    vein.http.Response { status: 200, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: "application/json" }] }
+}
+
+test "files that list their folder and addresses in json lead on" {
+    let store = "\u{0}\u{0}\u{0}\u{1}Bud1\u{0}\u{0}\u{0}\u{3}\u{0}o\u{0}l\u{0}dIlocblob\u{0}"
+    let many = std.text.join(["{\"url\":\"/shop/item$i\",\"at\":\"01/02/2026\"}" for i in 0u64..1000], ",")
+    for adaptive in [true, false] {
+        let site = vein.http.Site {}
+            .with("/app/.DS_Store", vein.http.Response { status: 200, body: store.clone() })
+            .with("/app/old", html(200, "old things"))
+            .with("/list", json_reply("[$many]"))
+            .with("/shop/item3", html(200, "the third"))
+            .with("/shop/item900", html(200, "far down the list"))
+            .with("/api", json_reply("{\"_links\":{\"next\":{\"href\":\"http://a.com/more{?page}\"},\"out\":{\"href\":\"http://b.com/away\"},\"no\":{\"href\":\"/secret/x\"}}}"))
+            .with("/more", html(200, "more of it"))
+            .with("/away", html(200, "not ours"))
+            .with("/secret/x", html(200, "excluded"))
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.adaptive = adaptive
+            o.mutations = false
+            o.excluded = vein.target.Excluded.parse(["/secret"])?
+            let e = engine(o)?
+            e.add(list(["app/.DS_Store", "list", "api"]))
+            e.run()
+            let named: Vec<str> = ["/api", "/app/.DS_Store", "/app/old", "/list", "/more", "/shop/item3"]
+            assert found(e) == if adaptive { named } else { ["/api", "/app/.DS_Store", "/list"] }
+            assert !adaptive || e.findings.any({ f => f.path == "/app/old" && f.source == "ds-store" }) && e.findings.any({ f => f.path == "/more" && f.source == "linked" })
+            assert vein.http.Http.stats().requests < 60
+        }
+    }
+}
+
 test "recursion stays within its depth" {
     let site = vein.http.Site {}.with("/a", moved("/a/")).with("/a/a", moved("/a/a/")).with("/a/a/a", moved("/a/a/a/")).with("/a/b", html(200, "b"))
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {

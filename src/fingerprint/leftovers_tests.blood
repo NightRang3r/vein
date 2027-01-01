@@ -1,0 +1,134 @@
+namespace vein.fingerprint
+
+/// An index as git writes it. `hash` is the size of the hashes in it.
+priv fn index_of(version: u64, names: Vec<str>, hash: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("DIRC")
+    out.push_u32_be(version.to_u32())
+    out.push_u32_be(names.len().to_u32())
+    let last = ""
+    for name in names {
+        let start = out.len()
+        for _ in 0..40 + hash { out.push_byte(7) }
+        let more = version > 2 && name.starts_with("a")
+        out.push_u16_be((std.num.min(name.len(), 4095) + if more { 0x4000 } else { 0 }).to_u16())
+        if more { out.push_u16_be(0x2000) }
+        if version == 4 {
+            let keep: u64 = 0
+            while keep < last.len() && keep < name.len() && last.byte(keep) == name.byte(keep) { keep += 1 }
+            let drop = last.len() - keep
+            if drop >= 128 {
+                out.push_byte((128 + (drop - 128) / 128).to_u8())
+                drop = (drop - 128) % 128
+            }
+            out.push_byte(drop.to_u8())
+            out.push_str(vein.text.tail(name, keep))
+            out.push_byte(0)
+        } else {
+            out.push_str(name)
+            out.push_byte(0)
+            while (out.len() - start) % 8 > 0 { out.push_byte(0) }
+        }
+        last = name.clone()
+    }
+    out.push_str("TREE and a hash at the end, long enough to be taken for one more entry if the count were not looked at")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn store_of(names: Vec<Vec<u64>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(1)
+    out.push_str("Bud1")
+    for _ in 0..30 { out.push_byte(0) }
+    for name in names {
+        out.push_u32_be(name.len().to_u32())
+        for unit in name { out.push_u16_be(unit.to_u16()) }
+        out.push_str("Ilocblob")
+        out.push_u32_be(16)
+        for _ in 0..16 { out.push_byte(255) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn units(text: str) -> Vec<u64> { [b.to_u64() for b in std.bytes.of_str(text)] }
+
+priv fn left(path: str, raw: Vec<u8>) -> Vec<str> fails { vein.target.BadTarget } {
+    leftover_paths(vein.target.parse("https://a.com")?, path, vein.http.Response { raw: raw.clone(), body: std.text.from_utf8_lossy(raw) })
+}
+
+test "git's index gives the tracked names, the telling ones first" {
+    let long = "deep/${"x".repeat(300)}.txt"
+    let names: Vec<str> = ["README.md", "admin/login.php", "admin/old stuff/100%?.php", "app.env", "caf\u{e9}.html", long.clone(), "db/dump.sql", "logo.png", "node_modules/x/config.json", "web/vendor/y.php", "z/a.txt"]
+    let want: Vec<str> = ["/s/app.env", "/s/db/dump.sql", "/s/admin/login.php", "/s/admin/old%20stuff/100%25%3F.php", "/s/README.md", "/s/caf%C3%A9.html", "/s/$long", "/s/z/a.txt"]
+    for version in [2u64, 3, 4] {
+        for hash in [20u64, 32] {
+            let whole = index_of(version, names, hash)
+            assert left("/s/.git/index", whole)? == want
+            let most: u64 = 0
+            for end in 0..whole.len() {
+                let some = left("/s/.git/index", whole.slice(0, end))?
+                assert some.len() >= most && some.all({ p => want.contains(p) })
+                most = some.len()
+            }
+            assert most == want.len()
+        }
+    }
+    assert left("/s/.git/index.bak", index_of(2, names, 20))?.is_empty() && left("/index", index_of(2, names, 20))?.is_empty()
+}
+
+test "hostile indexes are harmless" {
+    for name in ["../up.php", "/b.com/x", "//b.com/x", ".", "..", "a/../../x", ""] {
+        for version in [2u64, 4] { for p in left("/s/.git/index", index_of(version, [name.clone()], 20))? { assert p.starts_with("/s/") && p.len() > 3 } }
+    }
+    for version in [0u64, 1, 2, 3, 4, 5, 4_294_967_295] {
+        for count in [0u64, 1, 4_294_967_295] {
+            for fill in [0u64, 1, 64, 127, 128, 255] {
+                let b = std.bytes.Bytes.new()
+                b.push_str("DIRC")
+                b.push_u32_be(version.to_u32())
+                b.push_u32_be(count.to_u32())
+                for _ in 0..200_000 { b.push_byte(fill.to_u8()) }
+                assert left("/.git/index", std.bytes.Bytes.into_vec(move b))?.is_empty()
+            }
+        }
+    }
+    // Each name is the last one and a letter more, which must not copy the megabytes they add up to.
+    let grown = std.bytes.Bytes.new()
+    grown.push_str("DIRC")
+    grown.push_u32_be(4)
+    grown.push_u32_be(20_000)
+    for i in 1u64..=20_000 {
+        for _ in 0..60 { grown.push_byte(1) }
+        grown.push_u16_be(std.num.min(i, 4095).to_u16())
+        grown.push_byte(0)
+        grown.push_str("a")
+        grown.push_byte(0)
+    }
+    assert left("/.git/index", std.bytes.Bytes.into_vec(move grown))?.len() == 511
+    assert left("/.git/index", index_of(2, ["f$i.txt" for i in 0u64..3000], 20))?.len() == MAX_LEFT
+}
+
+test "a folder's .DS_Store gives its names" {
+    let names: Vec<Vec<u64>> = [units("."), units("backup old"), units("site.php"), units("site.php"), [0x63, 0xe9], [0xd83d, 0xde00], units("logo.png"), units("../x")]
+    let whole = store_of(names)
+    let want: Vec<str> = ["/a/backup%20old", "/a/site.php", "/a/c%C3%A9", "/a/%F0%9F%98%80"]
+    assert left("/a/.DS_Store", whole)? == want
+    for end in 0..whole.len() { for p in left("/a/.DS_Store", whole.slice(0, end))? { assert want.contains(p) } }
+    let odd = store_of([[0xd83d], [0xdc00, 0xd800], [0x2f], [0x2e, 0x2e, 0x2f]])
+    for p in left("/a/.DS_Store", odd)? { assert p.starts_with("/a/") && p != "/a/" }
+    for fill in [0u64, 1, 2, 98, 255] {
+        let b = std.bytes.Bytes.new()
+        b.push_str("\u{0}\u{0}\u{0}\u{1}Bud1")
+        for _ in 0..1_000_000 { b.push_byte(fill.to_u8()) }
+        assert left("/.DS_Store", std.bytes.Bytes.into_vec(move b))?.is_empty()
+    }
+}
+
+test "old subversion entries give their names" {
+    let text = "10\n\ndir\n7\nhttps://svn.a.com/x\n\u{c}\nconfig.php\nfile\n\n\n\u{c}\nadmin\ndir\n\u{c}\nodd\nthing\n\u{c}\n"
+    assert left("/.svn/entries", std.bytes.of_str(text))? == ["/config.php", "/admin"]
+    for end in 0..text.len() { let _ = left("/.svn/entries", std.bytes.of_str(vein.text.slice(text, 0, end)))? }
+    assert left("/.svn/entries", std.bytes.of_str("12\n"))?.is_empty()
+    assert left("/.svn/entries", std.bytes.of_str("\u{c}\n\u{e9}".repeat(200_000)))?.is_empty()
+    assert left("/.svn/entries", std.bytes.of_str("\u{c}\n${"\u{e9}".repeat(200_000)}"))?.is_empty()
+}

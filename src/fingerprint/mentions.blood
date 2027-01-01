@@ -1,0 +1,107 @@
+/// Finding paths in replies that name them without linking: JSON and plain text.
+namespace vein.fingerprint
+
+/// Paths taken from one reply.
+const MAX_MENTIONED: u64 = 100
+/// Paths taken from one folder in it. The start of a list of products says as much as all of it.
+const MAX_ALIKE: u64 = 20
+/// Plain text beyond this is a log or a document.
+const SMALL_TEXT: u64 = 65_536
+
+/// Folders of the machine, which error messages and settings name.
+const MACHINE: [str; 8] = ["/var/", "/usr/", "/etc/", "/opt/", "/srv/", "/proc/", "/mnt/", "/Users/"]
+
+struct Mentions {
+    target: vein.target.Target
+    page: str
+    paths: Vec<str> = []
+    seen: Set<str> = Set.new()
+    folders: Map<str, u64> = Map.new()
+}
+
+fn Mentions.add(mut m: Mentions, link: str) {
+    let .Some(p) = m.target.resolve(m.page, link) else { return }
+    if p == "/" || p == m.page || is_asset(p) || m.paths.len() >= MAX_MENTIONED || m.seen.contains(p) { return }
+    let bare = if p.ends_with("/") { vein.text.slice(p, 0, p.len() - 1) } else { p.clone() }
+    let folder = vein.text.slice(bare, 0, bare.rfind("/") ?? 0)
+    let count = m.folders.lookup(folder) ?? 0
+    if count >= MAX_ALIKE { return }
+    m.folders.insert(folder, count + 1)
+    let _ = m.seen.insert(p.clone())
+    m.paths.push(p)
+}
+
+priv fn is_address(s: str) -> bool { s.starts_with("https://") || s.starts_with("http://") }
+
+/// Whether a text is a path from the root and nothing else that starts with a slash.
+priv fn is_rooted(text: str) -> bool {
+    let s = vein.text.before(vein.text.before(text, "?"), "#")
+    if !s.starts_with("/") || s.starts_with("//") || s.len() < 3 || s.len() > 200 || !vein.target.is_path(s) { return false }
+    if ["*", "$", "[", "]", "(", ")", ",", ";", "+", "=", ":"].any({ odd => s.contains(odd) }) || MACHINE.any({ dir => s.starts_with(dir) }) { return false }
+    std.bytes.of_str(s).any({ b => std.text.is_ascii_alpha(b) })
+}
+
+/// Takes the values that are addresses or paths. Others only count where the key says so, as dates,
+/// types and units have slashes too. Like for source maps, a text that was cut gives what arrived.
+fn Mentions.read_json(mut m: Mentions, body: str) {
+    let data: [u8] = body
+    // In a web app's manifest, and in the list of files that a build writes.
+    let manifest = body.contains("\"start_url\"")
+    let build = m.page.ends_with("asset-manifest.json")
+    let key = ""
+    let i: u64 = 0
+    while i < data.len() && m.paths.len() < MAX_MENTIONED {
+        if data[i] != '"' {
+            i += 1
+            continue
+        }
+        let from = i + 1
+        let end = string_end(data, from)
+        if end >= data.len() { return }
+        i = end + 1
+        while i < data.len() && std.text.is_ascii_space(data[i]) { i += 1 }
+        // A cut may hide that this is a key.
+        if i == data.len() { return }
+        if data[i] == ':' {
+            key = if end - from <= 20 { std.text.from_utf8_lossy(data[from..end]) } else { "" }
+            continue
+        }
+        if end - from > 512 { continue }
+        // What follows a brace is for the client to fill in, as in `/orders{?page}`.
+        let text = vein.text.before(std.text.from_utf8_lossy(unescape(data[from..end]).view_of()), "{")
+        let linked = key == "href" || manifest && (key == "start_url" || key == "scope" || key == "url") || build && text.contains("/")
+        if is_rooted(text) || (is_address(text) || text.starts_with("//")) && !text.contains("*") || linked && is_rooted("/$text") { m.add(text) }
+    }
+}
+
+/// Takes the addresses out of a text.
+fn Mentions.read_text(mut m: Mentions, body: str) {
+    let from: u64 = 0
+    while from < body.len() {
+        let at = body.find_from("://", from) ?? body.len()
+        if at == body.len() { return }
+        from = body.skip_bytes(at, { b => !std.text.is_ascii_space(b) && !["\"", "'", "<", ">", "(", ")", "[", "]", "`", ",", ";"].any({ q => q.byte(0) == b }) })
+        let end = body.rskip_bytes(from, { b => b == '.' || b == ':' || b == '!' || b == '?' })
+        let scheme = if at >= 5 && vein.text.has_at(body, "https", at - 5) { "https" } else if at >= 4 && vein.text.has_at(body, "http", at - 4) { "http" } else { continue }
+        if end > at { m.add("$scheme${vein.text.slice(body, at, end)}") }
+    }
+}
+
+/// Whether another reader knows better what to take from a JSON text.
+priv fn is_source_or_api(body: str) -> bool {
+    body.contains("\"sourcesContent\"") || body.contains("\"mappings\"") && body.contains("\"sources\"") || body.contains("\"paths\"") && (body.contains("\"openapi\"") || body.contains("\"swagger\""))
+}
+
+/// The paths on the target that a reply for `page` mentions, going by its type.
+pub fn mentioned_paths(t: vein.target.Target, page: str, r: vein.http.Response) -> Vec<str> {
+    let m = Mentions { target: t.clone(), page: page.clone() }
+    let kind = r.content_type()
+    let json = kind.contains("json") || !kind.contains("html") && (page.ends_with(".json") || page.ends_with(".webmanifest"))
+    if json {
+        let start = r.body.trim_start_view()
+        if (start.starts_with("{") || start.starts_with("[") || start.starts_with("\u{feff}")) && !is_source_or_api(r.body) { m.read_json(r.body) }
+    } else if kind == "text/plain" && r.body.len() <= SMALL_TEXT && !r.truncated {
+        m.read_text(r.body)
+    }
+    m.paths
+}

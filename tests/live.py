@@ -8,8 +8,8 @@
 The unit tests replace libcurl with a fake. These go through it, and mostly look at what the
 server saw, since that is where a wrong argument to libcurl shows.
 """
-import contextlib, gzip, http.server, itertools, json, os, pathlib, re, shutil, signal
-import socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
+import contextlib, gzip, hashlib, http.server, itertools, json, os, pathlib, re, shutil, signal
+import socket, socketserver, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
 
 CASE_SECONDS = 40
 CASES, SLOW = [], []
@@ -489,6 +489,62 @@ def paths_from_text_files(vein):
         site.routes["/openapi.yaml"] = reply('openapi: 3.0.0\nservers: [{url: /v1}]\npaths: {\n  /users: {get: {}},\n  "/pets/{id}": {get: {}}}\n', kind="text/plain")
         got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words(["openapi.yaml", *misses(20)]))
         same(got.paths, {"/listed", "/openapi.yaml", "/v1/users", "/v1/pets/1"}, "findings")
+
+
+def git_index(names, version=2):
+    """A git index as git writes it, with hashes that are no text."""
+    out, last = b"DIRC" + struct.pack(">II", version, len(names)), b""
+    for name in sorted(n.encode() for n in names):
+        entry = bytes(range(160, 200)) + hashlib.sha1(name).digest() + struct.pack(">H", min(len(name), 4095))
+        if version == 4:
+            keep = next((i for i, (a, b) in enumerate(zip(last, name)) if a != b), min(len(last), len(name)))
+            check(len(last) - keep < 128, "the name is too long for this writer")
+            out += entry + bytes([len(last) - keep]) + name[keep:] + b"\0"
+        else:
+            out += entry + name + b"\0" * (8 - (len(entry) + len(name)) % 8)
+        last = name
+    return out + hashlib.sha1(out).digest()
+
+
+def ds_store(names):
+    """Records like Finder's, without the tree around them."""
+    records = (struct.pack(">I", len(n)) + n.encode("utf-16-be") + b"Ilocblob" + struct.pack(">I", 16) + b"\xff" * 16 for n in names)
+    return b"\0\0\0\1Bud1" + bytes(28) + b"".join(records)
+
+
+@case
+def files_that_list_a_folder(vein):
+    """git's index and .DS_Store lead to what they name, also when cut, and not with -na"""
+    # Long enough for the smallest limit to cut it.
+    names = ["app.env", "old stuff/käse.php", "logo.png", "node_modules/x/config.json", *(f"zzz/{i:05}.txt" for i in range(3000))]
+    for version, flags in [(2, []), (4, []), (2, ["-rsr", 1024]), (4, ["-na"])]:
+        with Site(planted("site/app.env", "site/old%20stuff/k%C3%A4se.php", "site/logo.png", "site/node_modules/x/config.json", "pics/Ordner%20%C3%BC", "zzz/00001.txt")) as site:
+            site.routes["/site/.git/index"] = reply(git_index(names, version), kind="application/octet-stream")
+            site.routes["/pics/.DS_Store"] = reply(ds_store(["Ordner ü", "x.jpg"]), kind="application/octet-stream")
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", *flags, *vein.words(["site/.git/index", "pics/.DS_Store", *misses(20)]))
+            more = [] if "-na" in flags else ["/site/app.env", "/site/old%20stuff/k%C3%A4se.php", "/pics/Ordner%20%C3%BC"]
+            same(got.paths, {"/site/.git/index", "/pics/.DS_Store", *more}, "findings")
+            if more:
+                same((got.row(more[0])["source"], got.row(more[2])["source"]), ("git-index", "ds-store"), "sources")
+            check(len(site.log) < 1150, f"{len(site.log)} requests")
+            check(not site.asked("/pics/x.jpg") and not site.asked("/site/logo.png"), "a picture was asked for")
+
+
+@case
+def paths_in_json_and_text(vein):
+    """addresses in JSON and plain text are tried, and a long list doesn't use up the scan"""
+    with Site(planted("orders/2", "shop/item3", "shop/item900", "token", "policy", "away")) as site:
+        for path, kind, body in [
+            ("/", "application/json", json.dumps({"orders_url": f"{site.url}/orders/2"})),
+            ("/list", "application/json", json.dumps({"items": [{"url": f"/shop/item{i}", "day": "01/02/2026", "type": "text/html"} for i in range(1000)]})),
+            ("/.well-known/openid-configuration", "application/json", json.dumps({"token_endpoint": f"{site.url}/token", "jwks_uri": "https://elsewhere.test/away"})),
+            ("/.well-known/security.txt", "text/plain", f"Contact: mailto:a@b.test\nPolicy: {site.url}/policy\n"),
+        ]:
+            site.routes[path] = reply(body, kind=kind)
+        words = ["list", ".well-known/openid-configuration", ".well-known/security.txt"]
+        got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words([*words, *misses(20)]))
+        same(got.paths, {*(f"/{w}" for w in words), "/orders/2", "/shop/item3", "/token", "/policy"}, "findings")
+        same(len([r for r in site.log if r.path.startswith("/shop/item")]), 20, "requests for the list")
 
 
 @case
