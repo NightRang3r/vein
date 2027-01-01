@@ -68,19 +68,24 @@ priv fn chrome(version: str) -> str { "{\"releases\":[{\"fraction\":0.99,\"versi
 
 priv fn firefox(version: str) -> str { "{\"FIREFOX_NIGHTLY\":\"999.0a1\",\"LATEST_FIREFOX_VERSION\":\"$version\"}" }
 
-priv fn learned(c: str, f: str, now: u64) -> (u64, u64) needs { std.sys.Fs, vein.console.Console } {
-    learn("/lib", vein.http.Response { body: c.clone() }, vein.http.Response { body: f.clone() }, now)
+priv fn safari(version: str) -> str {
+    "{\"browsers\":{\"safari\":{\"name\":\"Safari\",\"releases\":{\"27.3\":{\"release_date\":\"2026-12-14\",\"status\":\"retired\"},\"$version\":{\"status\":\"current\",\"engine\":\"WebKit\"},\"28.8\":{\"status\":\"beta\"},\"28.9\":{\"status\":\"planned\"}}}}}"
+}
+
+priv fn learned(c: str, f: str, s: str, now: u64) -> (u64, u64, str) needs { std.sys.Fs, vein.console.Console } {
+    learn("/lib", vein.http.Response { body: c.clone() }, vein.http.Response { body: f.clone() }, vein.http.Response { body: s.clone() }, now)
     let b = browsers("/lib", now)
-    (b.chrome.version, b.firefox.version)
+    (b.chrome.version, b.firefox.version, "${b.safari.version}.${b.safari.minor}")
 }
 
 test "browser versions come with the daily check, whatever becomes of the lists" {
     let now = BUILT_AT + 5 * WEEK
-    let site = vein.http.Site { fallback: vein.http.Response { error: "no route" } }.page(at(CHROME), 200, chrome("161.0.8200.9")).page(at(FIREFOX), 200, firefox("163.0.1"))
+    let site = vein.http.Site { fallback: vein.http.Response { error: "no route" } }.page(at(CHROME), 200, chrome("161.0.8200.9")).page(at(FIREFOX), 200, firefox("163.0.1")).page(at(SAFARI), 200, safari("27.4"))
     provide { vein.http.Http.Fake(move site), std.sys.MemFs, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
         ensure("/lib", ["common.txt"], now, false)
         let b = browsers("/lib", now)
-        assert b.chrome.version == 161 && b.firefox.version == 163 && b.chrome.seen == now
+        assert b.chrome.version == 161 && b.firefox.version == 163 && b.safari.version == 27 && b.safari.minor == 4 && b.chrome.seen == now
+        assert std.sys.Fs.read_text("/lib/browsers")? == "chrome 161 $now\nfirefox 163 $now\nsafari 27.4 $now\n"
         assert read("/lib").seclists == ""
     }
     provide { vein.http.Http.Fake(github("admin\n")), std.sys.MemFs, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
@@ -92,16 +97,20 @@ test "browser versions come with the daily check, whatever becomes of the lists"
 test "only plausible browser versions are believed" {
     let now = BUILT_AT + 10 * WEEK
     provide { std.sys.MemFs, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
-        assert learned(chrome("162.0.1.2"), firefox("164.0"), now) == (162, 164)
+        assert learned(chrome("162.0.1.2"), firefox("164.0"), safari("28"), now) == (162, 164, "28.0")
         for bad in ["", "158.0.1.2", "99999.0", "99999999999999999999999", "-163", "1 63", "x", "163\\r\\nX-Evil: 1", "\\u0000"] {
-            assert learned(chrome(bad), firefox(bad), now) == (162, 164)
+            assert learned(chrome(bad), firefox(bad), safari(bad), now) == (162, 164, "28.0")
         }
-        for bad in ["", "{", "[]", "null", "<html>", "{\"releases\":[]}", "{\"releases\":{}}", "{\"releases\":[7]}", "{\"releases\":[{\"version\":163}]}", "{\"LATEST_FIREFOX_VERSION\":[165]}"] {
-            assert learned(bad, bad, now) == (162, 164)
+        for bad in ["27.2", "27", "28.99", "28.", "28.x", "28.-1", "28.1b", "28 .1", "28.1\\r\\nX-Evil: 1", "28.99999999999999999999999", "preview"] {
+            assert learned("", "", safari(bad), now).2 == "28.0"
+        }
+        for bad in ["", "{", "[]", "null", "<html>", "{\"releases\":[]}", "{\"releases\":{}}", "{\"releases\":[7]}", "{\"releases\":[{\"version\":163}]}", "{\"LATEST_FIREFOX_VERSION\":[165]}", "{\"browsers\":{\"safari\":{}}}", "{\"browsers\":{\"safari\":{\"releases\":[]}}}", "{\"browsers\":{\"safari\":{\"releases\":{\"28.1\":7}}}}", "{\"browsers\":{\"safari\":{\"releases\":{\"28.1\":{}}}}}", "{\"browsers\":{\"safari\":{\"releases\":{\"28.1\":{\"status\":\"current\"}"] {
+            assert learned(bad, bad, bad, now) == (162, 164, "28.0")
         }
         // One of them is enough to learn from.
-        assert learned("", firefox("165.0.2"), now + 1) == (162, 165)
+        assert learned("", firefox("165.0.2"), "", now + 1) == (162, 165, "28.0")
         assert browsers("/lib", now + 1).chrome.seen == now
+        assert learned("", "", safari("28.2"), now + 2) == (162, 165, "28.2")
     }
 }
 
@@ -113,8 +122,14 @@ test "stored browser versions are checked as well" {
             std.sys.write_text("/lib/browsers", bad)?
             assert browsers("/lib", now).chrome.version == BUILT.chrome.version
         }
+        for bad in ["safari 27.2 $now", "safari 99.0 $now", "safari 28.x $now", "safari 28.1\r\nX: 1 $now", "safari 28.1 5"] {
+            std.sys.write_text("/lib/browsers", bad)?
+            let s = browsers("/lib", now).safari
+            assert s.version == BUILT.safari.version && s.minor == BUILT.safari.minor
+        }
+        // As v0.2.0 wrote it.
         std.sys.write_text("/lib/browsers", "chrome 160 $now\nfirefox 1 $now\n")?
         let b = browsers("/lib", now)
-        assert b.chrome.version == 160 && b.firefox.version == BUILT.firefox.version
+        assert b.chrome.version == 160 && b.firefox.version == BUILT.firefox.version && b.safari.seen == BUILT_AT
     }
 }

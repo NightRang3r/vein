@@ -230,6 +230,8 @@ test "user agents carry the newest versions, and old ones drop out" {
         assert all.len() == 3 && all.all({ a => a.contains(" Chrome/163.0.0.0 ") })
         let all = agents(vein.library.Browsers { firefox: vein.library.Browser { version: 164, seen: now }, ..built }, now)
         assert all == ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:164.0) Gecko/20100101 Firefox/164.0"]
+        let all = agents(vein.library.Browsers { safari: vein.library.Browser { version: 28, minor: 0, seen: now }, ..built }, now)
+        assert all == ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/28.0 Safari/605.1.15"]
         assert http_config(given(["-ua", "mine"])?, "/lib", vein.target.Excluded.none()).user_agent == "mine"
         assert http_config(given(["-u", "a"])?, "/lib", vein.target.Excluded.none()).user_agent.starts_with("Mozilla/5.0 (")
     }

@@ -323,8 +323,8 @@ def browser_versions(vein):
     stored.parent.mkdir(parents=True)
     now = int(time.time())
     for text, versions in [
-        (f"chrome 160 {now}\nfirefox 163 {now}\n", r"Chrome/160\.0\.0\.0 |Firefox/163\.0$|Version/[\d.]+ Safari/"),
-        (f"chrome 160\r\nX-Evil: 1 {now}\nfirefox 9999 {now}\n", r"Chrome/1\d\d\.0\.0\.0 |Firefox/1\d\d\.0$|Version/[\d.]+ Safari/"),
+        (f"chrome 160 {now}\nfirefox 163 {now}\nsafari 28.1 {now}\n", r"Chrome/160\.0\.0\.0 |Firefox/163\.0$|Version/28\.1 Safari/"),
+        (f"chrome 160\r\nX-Evil: 1 {now}\nfirefox 9999 {now}\nsafari 28.1\r\nX-Evil: 1 {now}\n", r"Chrome/1\d\d\.0\.0\.0 |Firefox/1\d\d\.0$|Version/27\.\d+ Safari/"),
     ]:
         stored.write_text(text)
         with Site(planted("here")) as site:

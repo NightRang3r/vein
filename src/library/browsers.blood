@@ -5,33 +5,40 @@ namespace vein.library
 /// from the first users who try it.
 const CHROME: str = "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions/all/releases?filter=endtime=none,fraction%3E=0.5&order_by=version%20desc&pageSize=1"
 const FIREFOX: str = "https://product-details.mozilla.org/1.0/firefox_versions.json"
+/// MDN's list of every release, old ones and betas too.
+const SAFARI: str = "https://raw.githubusercontent.com/mdn/browser-compat-data/main/browsers/safari.json"
 const WEEK: u64 = 604_800
 
 @derive(Copy)
 pub struct Browser {
     pub version: u64
+    /// The second number, which only Safari shows.
+    pub minor: u64 = 0
     /// Unix seconds when this was known to be the current version.
     pub seen: u64
 }
 
-@derive(Copy)
 pub struct Browsers {
     pub chrome: Browser
     pub firefox: Browser
+    pub safari: Browser
 }
 
-/// When the built-in versions, here and in the user agents, were last compared with the real ones:
-/// 1 January 2027.
+/// When the built-in versions were last compared with the real ones: 1 January 2027.
 pub const BUILT_AT: u64 = 1_798_761_600
-pub const BUILT: Browsers = Browsers { chrome: Browser { version: 159, seen: BUILT_AT }, firefox: Browser { version: 162, seen: BUILT_AT } }
+pub const BUILT: Browsers = Browsers {
+    chrome: Browser { version: 159, seen: BUILT_AT }, firefox: Browser { version: 162, seen: BUILT_AT },
+    safari: Browser { version: 27, minor: 3, seen: BUILT_AT },
+}
 
 /// Gives up early and isn't tried again, as a scan may be waiting.
 priv fn lookup(url: str) -> vein.http.Request { vein.http.Request { timeout_ms: 3_000, attempt: 99, ..api(url, "GET") } }
 
 /// Nothing below the built-in version, nor more than browsers can have moved on since.
-priv fn plausible(version: u64, built: Browser, now: u64) -> bool {
+priv fn plausible(b: Browser, built: Browser, now: u64) -> bool {
     let weeks = if now > BUILT_AT { (now - BUILT_AT) / WEEK } else { 0 }
-    version >= built.version && version <= built.version + 4 + weeks
+    let newer = b.version > built.version || (b.version == built.version && b.minor >= built.minor)
+    newer && b.version <= built.version + 4 + weeks && b.minor < 20
 }
 
 priv fn chrome_version(body: str) -> str fails { std.json.Bad } {
@@ -44,10 +51,21 @@ priv fn firefox_version(body: str) -> str fails { std.json.Bad } {
     std.json.Cursor.new(std.bytes.of_str(body)).str_or("LATEST_FIREFOX_VERSION", "")?
 }
 
-/// The first number of a version, if it can be true. Only numbers are kept of what a server says.
-priv fn major(version: str, built: Browser, now: u64) -> Option<Browser> {
-    let n = std.num.parse_u64(vein.text.before(version, ".")) ?? 0
-    if plausible(n, built, now) { .Some(Browser { version: n, seen: now }) } else { .None }
+/// The release marked as current, the last one should an older one still be marked.
+priv fn safari_version(body: str) -> str fails { std.json.Bad } {
+    let releases = std.json.Cursor.new(std.bytes.of_str(body)).field("browsers")?.field("safari")?.field("releases")?
+    let found = ""
+    while releases.next_field()? is .Some(x) {
+        if x.value.str_or("status", "")? == "current" { found = x.key_str()? }
+    }
+    found
+}
+
+/// What `version` says, if it can be true: "27" is 27.0. Only numbers are kept of what a server says.
+priv fn believed(version: str, seen: u64, built: Browser, now: u64) -> Option<Browser> {
+    let minor = if version.contains(".") { std.num.parse_u64(vein.text.before(vein.text.after(version, "."), ".")) ?? std.u64.MAX } else { 0 }
+    let b = Browser { version: std.num.parse_u64(vein.text.before(version, ".")) ?? 0, minor, seen }
+    if plausible(b, built, now) { .Some(b) } else { .None }
 }
 
 /// The versions last learned, or the built-in ones where those are newer.
@@ -56,26 +74,30 @@ pub fn browsers(dir: str, now: u64) -> Browsers needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text("$dir/browsers")
     for line in (text ?? "").lines() {
         let rest = vein.text.after(line, " ")
-        let b = Browser { version: std.num.parse_u64(vein.text.before(rest, " ")) ?? 0, seen: std.num.parse_u64(vein.text.after(rest, " ")) ?? 0 }
-        if b.seen < BUILT_AT || b.seen > now { continue }
+        let version = vein.text.before(rest, " ")
+        let seen = std.num.parse_u64(vein.text.after(rest, " ")) ?? 0
+        if seen < BUILT_AT || seen > now { continue }
         match vein.text.before(line, " ") {
-            "chrome" => { if plausible(b.version, BUILT.chrome, now) { out.chrome = b } }
-            "firefox" => { if plausible(b.version, BUILT.firefox, now) { out.firefox = b } }
+            "chrome" => { out.chrome = believed(version, seen, BUILT.chrome, now) ?? out.chrome }
+            "firefox" => { out.firefox = believed(version, seen, BUILT.firefox, now) ?? out.firefox }
+            "safari" => { out.safari = believed(version, seen, BUILT.safari, now) ?? out.safari }
             _ => {}
         }
     }
     out
 }
 
-/// Keeps what the two answers say. One that says nothing usable leaves the version as it was.
-priv fn learn(dir: str, chrome: vein.http.Response, firefox: vein.http.Response, now: u64) needs { vein.console.Console, std.sys.Fs } {
+/// Keeps what the three answers say. One that says nothing usable leaves the version as it was.
+priv fn learn(dir: str, chrome: vein.http.Response, firefox: vein.http.Response, safari: vein.http.Response, now: u64) needs { vein.console.Console, std.sys.Fs } {
     let known = browsers(dir, now)
-    let c = major(chrome_version(chrome.body) ?? "", BUILT.chrome, now)
-    let f = major(firefox_version(firefox.body) ?? "", BUILT.firefox, now)
+    let c = believed(chrome_version(chrome.body) ?? "", now, BUILT.chrome, now)
+    let f = believed(firefox_version(firefox.body) ?? "", now, BUILT.firefox, now)
+    let s = believed(safari_version(safari.body) ?? "", now, BUILT.safari, now)
     if c.is_none() { vein.console.verbose("Could not learn the current version of Chrome") }
     if f.is_none() { vein.console.verbose("Could not learn the current version of Firefox") }
-    if c.is_none() && f.is_none() { return }
-    let b = Browsers { chrome: c ?? known.chrome, firefox: f ?? known.firefox }
-    let saved: Option<()> = try save("$dir/browsers", std.bytes.of_str("chrome ${b.chrome.version} ${b.chrome.seen}\nfirefox ${b.firefox.version} ${b.firefox.seen}\n"))
+    if s.is_none() { vein.console.verbose("Could not learn the current version of Safari") }
+    if c.is_none() && f.is_none() && s.is_none() { return }
+    let b = Browsers { chrome: c ?? known.chrome, firefox: f ?? known.firefox, safari: s ?? known.safari }
+    let saved: Option<()> = try save("$dir/browsers", std.bytes.of_str("chrome ${b.chrome.version} ${b.chrome.seen}\nfirefox ${b.firefox.version} ${b.firefox.seen}\nsafari ${b.safari.version}.${b.safari.minor} ${b.safari.seen}\n"))
     if saved.is_none() { vein.console.verbose("Could not write $dir/browsers") }
 }

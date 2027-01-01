@@ -146,8 +146,8 @@ priv fn update_wappalyzer(dir: str, tag: str, mut m: Manifest) needs { vein.http
 
 /// Installs or updates everything. `wanted` are the SecLists files vein knows how to choose.
 priv fn refresh(dir: str, wanted: Vec<str>, now: u64, mut m: Manifest) needs { vein.http.Http, vein.console.Console, std.sys.Fs } fails { Failed } {
-    let news = vein.http.fetch_all([latest(SECLISTS), latest(WAPPALYZER), lookup(CHROME), lookup(FIREFOX)])
-    learn(dir, news[2], news[3], now)
+    let news = vein.http.fetch_all([latest(SECLISTS), latest(WAPPALYZER), lookup(CHROME), lookup(FIREFOX), lookup(SAFARI)])
+    learn(dir, news[2], news[3], news[4], now)
     let lists = tag_of(SECLISTS, news[0])?
     let signatures = tag_of(WAPPALYZER, news[1])?
     if m.wappalyzer != signatures {

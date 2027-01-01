@@ -1,14 +1,14 @@
 /// Turning options into what the slices take, and the commands that don't scan.
 namespace vein.app
 
-/// What most users of each browser send, `{v}` being the version. The browsers themselves freeze the
-/// system versions, and Chrome all but its first number. Nothing simple tells Safari's version.
+/// What most users of each browser send, `{v}` being the version and `{m}` the number after it. The browsers themselves
+/// freeze the system versions, and Chrome all but its first number.
 const AGENTS: [(str, str); 5] = [
     ("chrome", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"),
     ("chrome", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"),
     ("chrome", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"),
     ("firefox", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{v}.0) Gecko/20100101 Firefox/{v}.0"),
-    ("safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"),
+    ("safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{v}.{m} Safari/605.1.15"),
 ]
 
 /// Seconds until a version nobody confirmed again counts as old.
@@ -120,9 +120,9 @@ pub fn agents(known: vein.library.Browsers, now: u64) -> Vec<str> needs { vein.c
         let b = match a.0 {
             "chrome" => known.chrome,
             "firefox" => known.firefox,
-            _ => vein.library.Browser { version: 0, seen: vein.library.BUILT_AT },
+            _ => known.safari,
         }
-        let text = a.1.replace("{v}", "${b.version}")
+        let text = a.1.replace("{v}", "${b.version}").replace("{m}", "${b.minor}")
         if now < b.seen + AGENT_LIFE { current.push(text.clone()) }
         all.push(text)
     }
