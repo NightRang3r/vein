@@ -34,4 +34,4 @@ Pages come from strangers. A trap ends the run for every target, so check before
 
 ## Releasing
 
-Set the version in `package.blood` and `src/cli/banner.blood`, push to `main`, and wait for the checks. A tag like `v0.3.0` then builds the archives and publishes the release.
+Set the version in `package.blood` and `src/cli/banner.blood`, push to `main`, and wait for the checks. A tag like `v0.3.1` then builds the archives and publishes the release.
