@@ -37,7 +37,6 @@ const OPT_FRESH_CONNECT: u32 = 74
 const OPT_SSL_VERIFYPEER: u32 = 64
 const OPT_MAXREDIRS: u32 = 68
 const OPT_SSL_VERIFYHOST: u32 = 81
-const OPT_NOSIGNAL: u32 = 99
 const OPT_ACCEPT_ENCODING: u32 = 10102
 const OPT_TIMEOUT_MS: u32 = 155
 const OPT_CONNECTTIMEOUT_MS: u32 = 156
@@ -164,7 +163,6 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
     poke(sink + 8, room)
     Curl.easy_reset(h)
     setopt_str(h, OPT_URL, req.url)
-    setopt(h, OPT_NOSIGNAL, 1)
     setopt(h, OPT_HEADER, 1)
     setopt(h, OPT_PATH_AS_IS, 1)
     setopt(h, OPT_WRITEFUNCTION, Curl.on_body().raw())
