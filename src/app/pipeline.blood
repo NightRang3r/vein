@@ -12,6 +12,8 @@ pub struct Plan {
     pub template: Template
     /// Targets an earlier run left unfinished.
     pub resumed: Vec<vein.scan.Saved>
+    /// The file with words found in earlier scans, empty to neither read nor write it.
+    pub history: str
 }
 
 pub struct Outcome {
@@ -19,6 +21,7 @@ pub struct Outcome {
     pub reached: bool = true
     /// Set when the target wasn't finished.
     pub saved: Option<vein.scan.Saved> = .None
+    pub lessons: Vec<vein.history.Lesson> = []
 }
 
 /// How often a running scan hands over its progress, so that a crash costs little.
@@ -142,6 +145,16 @@ priv fn unwanted(pages: Vec<str>, t: vein.target.Target) -> Vec<vein.scan.Sample
     out
 }
 
+/// What a scan teaches about the stock words it used. Without calibration most findings mean nothing.
+priv fn lessons(plan: Plan, lists: vein.wordlist.Options, engine: vein.scan.Engine, earlier: Option<vein.scan.Saved>, book: vein.history.Book) -> Vec<vein.history.Lesson> {
+    if plan.history.is_empty() || !plan.options.calibrate { return [] }
+    let marks: Vec<(str, str)> = if earlier is .Some(s) { [(m.source.clone(), m.path.clone()) for m in s.marks] } else { [] }
+    vein.history.Scan {
+        sources: engine.sources.clone(), base: engine.target.base.clone(), earlier: marks,
+        found: [(f.source.clone(), f.path.clone()) for f in engine.findings if f.status != 404], endings: vein.wordlist.unusual_extensions(lists),
+    }.lessons(book, { path => engine.missed(path) })
+}
+
 pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> ()) -> Outcome needs {
     vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Halt } {
@@ -182,7 +195,12 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
         return Outcome {}
     }
 
-    let sources = match try vein.wordlist.plan(t, profile, plan.lists) {
+    let book = if plan.history.is_empty() { vein.history.Book.new() } else { vein.history.load(plan.history) }
+    let lists = plan.lists.clone()
+    lists.proven = book.best()
+    // With a limit, half stays for words that haven't had their chance.
+    if o.max_words > 0 { lists.ahead = std.num.min(lists.ahead, o.max_words / 2) }
+    let sources = match try vein.wordlist.plan(t, profile, lists) {
         .Ok(s) => s,
         .Err(bad) => { fail halt("wordlist ${bad.name}: ${bad.why}") }
     }
@@ -208,7 +226,7 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
 
     let rules = plan.rules.clone()
     rules.not_like = unwanted(o.filter_similar, t)
-    let engine = vein.scan.Engine.new(t, move profile, move board, plan.lists, vein.scan.Options {
+    let engine = vein.scan.Engine.new(t, move profile, move board, lists, vein.scan.Options {
         rules, calibrate: o.calibrate, adaptive: o.adaptive, mutations: o.mutations,
         recursive: o.recursive, depth: o.depth, max_words: o.max_words, max_errors: o.max_host_error,
         window: o.concurrency * 2, keep_session: carries_session(o.headers), excluded: plan.excluded.clone(), probe: plan.template.probe.clone(),
@@ -228,8 +246,9 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
             drive(mut engine, keep)
         }
     }
-    if engine.stopped.is_empty() { return Outcome { found: engine.findings.len() } }
+    let lessons = lessons(plan, lists, engine, earlier, book)
+    if engine.stopped.is_empty() { return Outcome { found: engine.findings.len(), lessons } }
     let line = "Stopped scanning ${t.host}: ${engine.stopped}"
     if vein.stop.requested() { vein.console.warn(line) } else { vein.console.error(line) }
-    Outcome { found: engine.findings.len(), saved: .Some(engine.saved()) }
+    Outcome { found: engine.findings.len(), saved: .Some(engine.saved()), lessons }
 }

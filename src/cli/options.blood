@@ -23,6 +23,7 @@ pub struct Options {
     pub seclists: str
     pub max_words: u64
     pub mutations: bool
+    pub history: bool
     pub words_only: bool
     pub wordlist_list: bool
     pub ai: bool
@@ -114,6 +115,7 @@ pub fn Options.from(v: Values) -> Options {
         seclists: v.text("seclists"),
         max_words: v.number("max-words"),
         mutations: !v.on("no-mutations"),
+        history: !v.on("no-history"),
         words_only: v.on("words-only"),
         wordlist_list: v.on("wordlist-list"),
         ai: v.on("ai"),

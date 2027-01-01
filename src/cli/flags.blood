@@ -71,6 +71,7 @@ pub fn groups() -> Vec<Group> {
             flag("sl", "seclists", .Text, "path to a SecLists checkout to use instead of the downloaded wordlists"),
             number("mw", "max-words", "maximum number of paths to request per directory, best matches first (0 = all)", "0"),
             flag("nm", "no-mutations", .Switch, "disable names derived from the target and backup variants of findings"),
+            flag("nh", "no-history", .Switch, "don't try words first that were found in earlier scans, and don't remember new ones"),
             flag("wo", "words-only", .Switch, "print the generated wordlist and skip content discovery"),
             flag("wl", "wordlist-list", .Switch, "list all built-in and SecLists wordlists"),
         ] },

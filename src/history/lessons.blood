@@ -1,0 +1,63 @@
+/// Reading lessons out of a finished scan. Only words of stock lists are ever taken from it.
+namespace vein.history
+
+pub struct Scan {
+    pub sources: Vec<vein.wordlist.Source>
+    pub base: str
+    /// The source and path of each finding.
+    pub found: Vec<(str, str)>
+    /// The same of an earlier run this one continues, which has counted them.
+    pub earlier: Vec<(str, str)> = []
+    /// Endings of the user's own, which stock words may have been tried with.
+    pub endings: Vec<str> = []
+}
+
+/// The list's word behind a path, whatever folder it was found in. Empty when the list has none.
+priv fn word_of(words: Set<str>, base: str, path: str) -> str {
+    let rest = vein.text.tail(path, if path.starts_with(base) { base.len() } else { 1 })
+    while !rest.is_empty() {
+        for form in [rest.clone(), "/$rest", "$rest/", "/$rest/"] { if words.contains(form) { return form.clone() } }
+        rest = vein.text.after(rest, "/")
+    }
+    ""
+}
+
+/// The user's own list may have the name of a stock one, and then nobody can tell whose word it was.
+priv fn Scan.is_stock(s: Scan, name: str) -> bool {
+    let known = false
+    for x in s.sources {
+        if x.name != name { continue }
+        if !x.stock { return false }
+        known = true
+    }
+    known
+}
+
+/// Each word once, however many folders it was found in. `missed` tells whether the scan asked for
+/// a path in vain.
+pub fn Scan.lessons(s: Scan, b: Book, missed: str -> bool) -> Vec<Lesson> {
+    let out: Vec<Lesson> = []
+    let lists: Map<str, Set<str>> = Map.new()
+    let seen: Set<str> = Set.new()
+    let take = s.earlier.len()
+    let all = s.earlier.clone()
+    all.append_cloned(s.found)
+    for i in 0..all.len() {
+        let (name, path) = all[i].clone()
+        if !s.is_stock(name) { continue }
+        if !lists.contains(name) {
+            let words: Set<str> = Set.new()
+            for x in s.sources { if x.name == name { for w in x.words { let _ = words.insert(w.clone()) } } }
+            lists.insert(name.clone(), words)
+        }
+        let .Some(words) = lists.get_view(name) else { continue }
+        let word = word_of(words, s.base, path)
+        if word.is_empty() || s.endings.any({ x => word.lower().ends_with(".${x.lower()}") }) { continue }
+        if seen.insert(key(name, word)) && i >= take { out.push(Lesson { list: name, word, found: true }) }
+    }
+    for e in b.ranked() {
+        if seen.contains(key(e.list, e.word)) || !s.is_stock(e.list) || !missed(vein.wordlist.join(s.base, e.word, false)) { continue }
+        out.push(Lesson { list: e.list.clone(), word: e.word.clone(), found: false })
+    }
+    out
+}

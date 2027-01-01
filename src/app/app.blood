@@ -69,6 +69,7 @@ priv fn work(asked: vein.cli.Options) needs {
     let started = std.sys.Clock.now()
     let plan = Plan {
         options: o.clone(), rules, signatures, ai, wappalyzer, lists, excluded, template, resumed: earlier.stopped.clone(),
+        history: if o.history { vein.history.file() } else { "" },
     }
     let scans = !o.fp_only && !o.words_only
     let path = if resumed { o.resume.clone() } else { "${vein.settings.dir()}/resume/${vein.wordlist.encode(targets[0].host).replace(":", "_")}-${std.sys.Clock.wall().ns / 1_000_000_000}.txt" }

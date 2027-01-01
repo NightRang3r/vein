@@ -130,3 +130,26 @@ test "an unchecked session is warned about once" {
     assert !l.exposes(given(["-H", "Cookie: s=1", "-vc"])?, "https")
     assert l.exposes(o, "") && !l.exposes(o, "https")
 }
+
+priv fn remembered(args: Vec<str>, history: str) -> Vec<str> needs {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
+} fails { Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
+    let o = given(args)?
+    let plain = Template { probe: vein.request.Probe.plain() }
+    let plan = Plan {
+        options: o.clone(), rules: rules(o, plain.probe)?, signatures: [], wappalyzer: vein.wappalyzer.Engine.empty(), lists: vein.wordlist.Options { append: o.append.clone() },
+        ai: .None, excluded: vein.target.Excluded.none(), template: plain, resumed: [], history: history.clone(),
+    }
+    ["${l.list} ${l.word}" for l in scan_target(plan, vein.target.parse("http://a.com")?, { _ => () })?.lessons]
+}
+
+test "a scan remembers stock words unless told not to" {
+    let site = vein.http.Site {}.page("/", 200, "hi").page("/login", 200, "sign in").page("/staff/", 403, "no").page("/acme", 200, "ours")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        std.sys.write_text("/own.txt", "acme\n")?
+        assert remembered(["-nfp", "-aw", "/own.txt"], "/h")? == ["common login", "common staff/"]
+        for args in ["-nfp -nac", "-nfp -fc 200,403", "-wo -nfp", "-fpo"] { assert remembered(args.split(" "), "/h")?.is_empty() }
+        assert remembered(["-nfp"], "")?.is_empty()
+        assert given(["-u", "a"])?.history && !given(["-nh"])?.history && !given(["-no-history"])?.history
+    }
+}

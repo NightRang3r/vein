@@ -1,0 +1,83 @@
+namespace vein.history
+
+priv fn hit(list: str, word: str) -> Lesson { Lesson { list: list.clone(), word: word.clone(), found: true } }
+
+priv fn miss(list: str, word: str) -> Lesson { Lesson { list: list.clone(), word: word.clone(), found: false } }
+
+priv fn stock(name: str, words: Vec<str>) -> vein.wordlist.Source { vein.wordlist.Source { name: name.clone(), reason: "", words: words.clone(), stock: true } }
+
+priv fn told(all: Vec<Lesson>) -> Vec<str> { ["${if l.found { "+" } else { "-" }}${l.list} ${l.word}" for l in all] }
+
+test "a history survives a round trip" {
+    let b = Book.new()
+    b.learn([hit("common", "admin/"), hit("seclists/CMS/x.txt", "a%20b?c=1"), hit("common", "login")])
+    b.learn([hit("common", "login"), miss("common", "admin/"), miss("common", "never-found")])
+    let back = Book.parse(b.render())
+    assert back.render() == b.render()
+    assert back.best() == [("common", "login"), ("seclists/CMS/x.txt", "a%20b?c=1"), ("common", "admin/")]
+}
+
+test "damaged lines are skipped and foreign files ignored" {
+    let bad = "$HEAD\n1\t1\tcommon\tgood\n\nx\t1\tcommon\ta\n0\t3\tcommon\tb\n5\t2\tcommon\tc\n1\t99999999999999999999999\tcommon\td\n1\t101\tcommon\te\n1\t1\tcommon\n1\t1\t\tf\n1\t1\tcommon\tg h\n1\t1\tcommon\t${"x".repeat(201)}\n1\t1\tcommon\ti\tj\n2\t"
+    assert Book.parse(bad).best() == [("common", "good")]
+    assert Book.parse("").best().is_empty() && Book.parse("hello\n1\t1\tcommon\ta\n").best().is_empty()
+}
+
+test "a missing or hostile file is an empty history, and the next scan repairs it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        assert load("/none").best().is_empty()
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/history.txt", [255, 0, 10, 254])?
+        assert load("/v/history.txt").best().is_empty()
+        std.sys.write_text("/v/history.txt", "$HEAD\n${"1\t1\tcommon\ta\n".repeat(30_000)}")?
+        assert load("/v/history.txt").best().is_empty()
+        record("/v/history.txt", [hit("common", "a")])?
+        record("/v/history.txt", [hit("common", "b")])?
+        assert load("/v/history.txt").best() == [("common", "a"), ("common", "b")]
+        record("/new/history.txt", [])?
+        assert !std.sys.Fs.exists("/new/history.txt")?
+    }
+}
+
+test "the file stays small and keeps the best" {
+    let b = Book.new()
+    b.learn([hit("common", "w$i") for i in 0u64..4000])
+    b.learn([hit("common", "w3999")])
+    let text = b.render()
+    assert text.len() <= MAX_BYTES && Book.parse(text).entries.len() == MAX_ENTRIES && Book.parse(text).best()[0].1 == "w3999"
+    let long = Book.new()
+    long.learn([hit("common", "${"x".repeat(190)}$i") for i in 0u64..3000])
+    assert long.render().len() <= MAX_BYTES
+}
+
+test "how often a word works counts, not how often it was asked for" {
+    let b = Book.new()
+    for i in 0u64..40 { b.learn([Lesson { list: "common", word: "old", found: i < 10 }]) }
+    for _ in 0u64..5 { b.learn([hit("common", "late")]) }
+    assert b.best() == [("common", "late"), ("common", "old")]
+    b.learn([hit("common", "once")])
+    for _ in 0u64..50 { b.learn([miss("common", "once")]) }
+    assert !b.best().contains(("common", "once"))
+    for _ in 0u64..1000 { b.learn([miss("common", "old")]) }
+    assert !b.render().contains("\told\n")
+}
+
+test "only words of stock lists are remembered, without their folder" {
+    let own = vein.wordlist.Source { name: "wordpress", reason: "", words: ["acme-plan", "wp-login.php"] }
+    let sources: Vec<vein.wordlist.Source> = [stock("common", ["login", "/admin", "users/", "api/v1/users"]), stock("names.php", ["index.php"]), stock("names.acme", ["index.acme"]), stock("wordpress", ["wp-login.php"]), own]
+    for name in ["observed", "derived", "words", "host", "ai", "flask:mine.txt"] { sources.push(vein.wordlist.Source { name: name.clone(), reason: "", words: ["secret", "login"] }) }
+    let found: Vec<(str, str)> = [("common", "/app/acme/login"), ("common", "/app/admin"), ("common", "/app/acme/users"), ("common", "/app/acme-crm"), ("names.php", "/app/index.php"), ("names.acme", "/app/index.acme"), ("wordpress", "/app/wp-login.php"), ("wordpress", "/app/acme-plan")]
+    for name in ["observed", "derived", "linked", "words", "host", "ai", "openapi", "listing", "backup-of", "resource", "flask:mine.txt"] {
+        found.push((name.clone(), "/app/secret"))
+        found.push((name.clone(), "/app/login"))
+    }
+    let got = told(Scan { sources, base: "/app/", found, endings: ["ACME"] }.lessons(Book.new(), { _ => true }))
+    assert got == ["+common login", "+common /admin", "+common users/", "+names.php index.php"]
+}
+
+test "a word counts once per target, also when the scan is resumed" {
+    let b = Book.new()
+    b.learn([hit("common", "a"), hit("common", "b"), hit("common", "c"), hit("common", "d"), hit("php", "e")])
+    let s = Scan { sources: [stock("common", ["a", "b", "c", "d"])], base: "/", found: [("common", "/a"), ("common", "/x/a"), ("common", "/b"), ("common", "/y/b")], earlier: [("common", "/b")] }
+    assert told(s.lessons(b, { path => path != "/d" })) == ["+common a", "-common c"]
+}

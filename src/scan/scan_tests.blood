@@ -516,3 +516,34 @@ test "progress saved in the middle of a scan loses nothing" {
         }
     }
 }
+
+test "a list learned on the way comes with the words that worked before" {
+    let site = vein.http.Site {}
+        .with("/blog", moved("/blog/")).with("/blog/", html(200, "<link href=\"/blog/wp-content/x.css\">"))
+        .page("/blog/wp-login.php", 200, "login").page("/blog/wp-json/", 200, "routes")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.lists.proven = [("wordpress", "wp-json/")]
+        e.add(list(["blog"]))
+        e.run()
+        let at = [f.path.clone() for f in e.findings]
+        assert at.contains("/blog/wp-login.php") && at.contains("/blog/wp-json/")
+        assert (at.find_index({ p => p == "/blog/wp-json/" }) ?? 99) < (at.find_index({ p => p == "/blog/wp-login.php" }) ?? 0)
+        assert e.sources.any({ s => s.name == "wordpress" && s.words == ["wp-json/"] }) && e.sources.any({ s => s.name == "wordpress" && s.words.len() > 10 })
+    }
+}
+
+test "only paths this run asked for in vain are missed" {
+    let site = vein.http.Site {}.page("/p1", 200, "one").page("/p2", 403, "two").with("/p3", vein.http.Response { error: "Empty reply" })
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.rules.not_text = "two"
+        o.excluded = vein.target.Excluded.parse(["/p4"])?
+        let e = engine(o)?
+        e.resume(Saved { root: "http://a.com/", done: [std.hash.fnv1a(std.bytes.of_str("/p5"))] })
+        e.add(list(numbered(8)))
+        e.run()
+        assert found(e) == ["/p1"]
+        assert [p.clone() for p in numbered(10) if e.missed("/$p")] == ["p0", "p6", "p7"]
+    }
+}

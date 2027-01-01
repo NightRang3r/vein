@@ -282,6 +282,13 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
     true
 }
 
+/// Whether this run asked for a path in vain. False when it got no answer or an earlier run asked.
+pub fn Engine.missed(e: Engine, path: str) -> bool {
+    let name = e.fold(path)
+    if !e.seen.contains(name) || e.done.contains(e.hash(path)) || e.open.contains(path) || e.options.excluded.covers(path) { return false }
+    !(e.options.keep_session && ends_session(path)) && !e.marks.any({ m => e.fold(m.path) == name })
+}
+
 /// Ends the scan at the next step.
 pub fn Engine.stop(mut e: Engine, why: str) { if e.stopped.is_empty() { e.stopped = why.clone() } }
 
@@ -681,14 +688,21 @@ priv fn Engine.learn(mut e: Engine, job: Job, whole: vein.fingerprint.Page, cont
     if !e.lists.only.is_empty() { return }
     let grown: Option<Vec<vein.wordlist.Source>> = try vein.wordlist.plan(e.target, e.profile, e.lists)
     let dir = parent_of("${vein.text.before(job.path, "?")}x")
+    // A list can come in two parts under one name.
+    let had = [s.name.clone() for s in e.sources]
+    let nearby: Vec<vein.wordlist.Source> = []
     for s in grown ?? [] {
-        if s.absolute || e.sources.any({ old => old.name == s.name }) { continue }
+        if s.absolute || had.contains(s.name) { continue }
         vein.console.info("Added wordlist ${s.name} (${s.reason}, ${s.words.len()} words)")
         e.add(s)
-        // An application below the base keeps its files next to the page that gave it away.
-        if dir != e.target.base && dir.starts_with(e.target.base) {
-            e.jump(Batch { dir: dir.clone(), name: s.name.clone(), words: s.words.clone(), depth: job.depth, hops: job.hops })
-        }
+        nearby.push(s.clone())
+    }
+    // An application below the base keeps its files next to the page that gave it away.
+    if dir == e.target.base || !dir.starts_with(e.target.base) { return }
+    // The last to jump the queue comes first.
+    for i in 0..nearby.len() {
+        let s = nearby[nearby.len() - 1 - i].clone()
+        e.jump(Batch { dir: dir.clone(), name: s.name, words: s.words, depth: job.depth, hops: job.hops })
     }
 }
 

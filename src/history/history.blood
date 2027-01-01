@@ -1,0 +1,115 @@
+/// Which stock words led to findings in earlier scans, so later ones can try those first. Kept on
+/// this computer only, without any trace of the targets.
+namespace vein.history
+
+const HEAD: str = "vein history 1"
+const NOTE: str = "# Times found, times asked, wordlist, word. Says nothing about targets. Delete this file to start over."
+const MAX_BYTES: u64 = 262_144
+const MAX_ENTRIES: u64 = 3000
+const MAX_NAME: u64 = 200
+/// Counts are halved here, so what stopped working loses its place.
+const MAX_ASKED: u64 = 100
+/// Added to the times asked, so one lucky hit doesn't beat a word that works most of the time.
+const DOUBT: u64 = 4
+/// A word goes first while it is found at least once in so many scans.
+const WORTH: u64 = 50
+
+struct Entry { list: str, word: str, found: u64, asked: u64 }
+
+/// What one scan says about one word of one list.
+pub struct Lesson { pub list: str, pub word: str, pub found: bool }
+
+pub struct Book { priv entries: Map<str, Entry> }
+
+pub fn Book.new() -> Book { Book { entries: Map.new() } }
+
+pub fn file() -> str needs { std.sys.Env } { "${vein.settings.dir()}/history.txt" }
+
+fn key(list: str, word: str) -> str { "$list\t$word" }
+
+priv fn usable(name: str) -> bool { !name.is_empty() && name.len() <= MAX_NAME && vein.target.is_path(name) }
+
+/// Skips lines that make no sense. The words needn't be trusted: a plan only uses those its own
+/// lists have.
+pub fn Book.parse(text: str) -> Book {
+    let b = Book.new()
+    let first = true
+    for line in text.lines() {
+        if first {
+            if line != HEAD { return b }
+            first = false
+            continue
+        }
+        let parts = line.split("\t")
+        if parts.len() != 4 || b.entries.len() >= MAX_ENTRIES || !usable(parts[2]) || !usable(parts[3]) { continue }
+        let found = std.num.parse_u64(parts[0]) ?? 0
+        let asked = std.num.parse_u64(parts[1]) ?? 0
+        if found == 0 || asked < found || asked > MAX_ASKED { continue }
+        b.entries.insert(key(parts[2], parts[3]), Entry { list: parts[2].clone(), word: parts[3].clone(), found, asked })
+    }
+    b
+}
+
+/// Going by how often a word is found when asked for, not by how often it was found: words that
+/// come early are asked for in more scans, and would win for that alone.
+fn Book.ranked(b: Book) -> Vec<Entry> {
+    let all = b.entries.values()
+    all.sort_by { x, y =>
+        let order = (y.found * (x.asked + DOUBT)).cmp(x.found * (y.asked + DOUBT))
+        if order == .Equal { key(x.list, x.word).cmp(key(y.list, y.word)) } else { order }
+    }
+    all
+}
+
+/// The best entries that fit the file.
+pub fn Book.render(b: Book) -> str {
+    let out = "$HEAD\n$NOTE\n"
+    let count: u64 = 0
+    for e in b.ranked() {
+        let line = "${e.found}\t${e.asked}\t${e.list}\t${e.word}\n"
+        if count >= MAX_ENTRIES || out.len() + line.len() > MAX_BYTES { break }
+        out.push(line)
+        count += 1
+    }
+    out
+}
+
+/// `(list, word)` pairs worth trying first, best first.
+pub fn Book.best(b: Book) -> Vec<(str, str)> {
+    [(e.list.clone(), e.word.clone()) for e in b.ranked() if e.found * WORTH >= e.asked + DOUBT]
+}
+
+pub fn Book.learn(mut b: Book, lessons: Vec<Lesson>) {
+    for l in lessons {
+        let name = key(l.list, l.word)
+        let old = b.entries.lookup(name)
+        // Misses only matter for words that were found once.
+        if (old.is_none() && !l.found) || !usable(l.list) || !usable(l.word) { continue }
+        let e = old ?? Entry { list: l.list.clone(), word: l.word.clone(), found: 0, asked: 0 }
+        e.asked += 1
+        if l.found { e.found += 1 }
+        if e.asked > MAX_ASKED {
+            e.asked /= 2
+            e.found /= 2
+        }
+        if e.found == 0 { let _ = b.entries.shift_remove(name) } else { b.entries.insert(name, e) }
+    }
+}
+
+/// An empty book when the file is missing, damaged or too large: a scan works without it.
+pub fn load(path: str) -> Book needs { std.sys.Fs } {
+    let data: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_BYTES)
+    let .Some(d) = data else { return Book.new() }
+    Book.parse(std.text.from_utf8_lossy(d.view_of()))
+}
+
+/// Adds lessons to what the file says by now, under a lock since other scans may be doing the same.
+pub fn record(path: str, lessons: Vec<Lesson>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if lessons.is_empty() { return }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    let lock = std.sys.Fs.lock_path_within(path, std.time.millis(1000))?
+    defer std.sys.Fs.Lock.release(move lock)
+    let b = load(path)
+    b.learn(lessons)
+    vein.settings.save_private(path, b.render())?
+}

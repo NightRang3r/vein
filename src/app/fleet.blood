@@ -110,6 +110,8 @@ priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) need
                 vein.stop.Stop.now(.Broken)
             }
             .Ok(result) => {
+                let noted: Option<()> = try vein.history.record(m.plan.history, result.lessons)
+                if noted.is_none() { vein.console.verbose("Could not write ${m.plan.history}") }
                 ledger.with { mut l =>
                     l.total += result.found
                     if !m.scans || !result.reached { return }

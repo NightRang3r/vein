@@ -149,3 +149,32 @@ test "common words get an extension only when the target serves it" {
         assert names(plan(t, vein.fingerprint.Profile { techs: [tech("java", "language")], paths: ["/x.jsp"] }, o)?).contains("common.jsp")
     }
 }
+
+test "words found before go first, within the lists that fit" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/my.txt", "zz\nlogin\n")?
+        let t = vein.target.parse("https://acme.com")?
+        let p = vein.fingerprint.Profile { techs: [tech("wordpress", "cms"), tech("php", "language")], paths: ["/seen"] }
+        let o = Options { tech_lists: [("php", "/my.txt")], proven: [("common", "login"), ("spring", "actuator"), ("wordpress", "wp-json/"), ("common", "not-listed"), ("common", "admin/"), ("my.txt", "zz")] }
+        let plain = plan(t, p, Options { proven: [], ..o.clone() })?
+        let got = plan(t, p, o)?
+        assert names(got)[..5].to_vec() == ["observed", "php:my.txt", "wordpress", "common", "wordpress"]
+        assert got[2].words == ["wp-json/"] && got[2].rooted && got[2].stock && got[3].words == ["login", "admin/"] && !got[3].rooted
+        assert got[1].words == ["zz", "login"] && !got[1].stock
+        let (a, b) = (paths(t, plain, false, 0), paths(t, got, false, 0))
+        assert a != b
+        a.sort()
+        b.sort()
+        assert a == b
+        o.ahead = 1
+        assert [s.words.clone() for s in plan(t, p, o)? if s.reason == "found in earlier scans"] == [["login"]]
+        o.exclude = ["common"]
+        assert !names(plan(t, p, o)?).contains("common")
+        o.only = ["common"]
+        assert plan(t, p, o)?[1].words == split_builtin(COMMON)
+    }
+}
+
+test "only odd extensions are the user's own" {
+    assert unusual_extensions(Options { extensions: [".PHP", "acme"], tech_extensions: [("java", "jspx"), ("java", "crm")] }) == ["acme", "crm"]
+}

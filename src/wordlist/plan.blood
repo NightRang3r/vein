@@ -9,6 +9,8 @@ pub struct Source {
     pub absolute: bool = false
     /// Words count from an application's root, so they are not tried again in its folders.
     pub rooted: bool = false
+    /// The words come from a built-in or SecLists list, so they say nothing about the target or the user.
+    pub stock: bool = false
 }
 
 pub struct Options {
@@ -24,7 +26,14 @@ pub struct Options {
     pub mutations: bool = true
     /// Try what the target itself mentions even when lists are named.
     pub links: bool = true
+    /// `(list, word)` pairs that led to findings in earlier scans, best first.
+    pub proven: Vec<(str, str)> = []
+    /// How many of those may go first.
+    pub ahead: u64 = MAX_AHEAD
 }
+
+/// A few seconds' worth, so lists picked for this target don't wait long.
+const MAX_AHEAD: u64 = 500
 
 pub struct BadList { pub name: str, pub why: str }
 
@@ -100,17 +109,19 @@ priv fn source(name: str, reason: str, words: Vec<str>) -> Source {
     Source { name: name.clone(), reason: reason.clone(), words: words.clone() }
 }
 
+priv fn stock(name: str, reason: str, words: Vec<str>) -> Source { Source { stock: true, ..source(name, reason, words) } }
+
 /// A list named on the command line: a built-in name, `seclists/<path>`, or a file.
 priv fn named(name: str, seclists: str, extensions: Vec<str>, append: bool) -> Source needs { std.sys.Fs } fails { BadList } {
     let all = catalog()
     if all.find_index({ e => e.name == name }) is .Some(at) {
-        return source(name, "requested", expand(split_builtin(all[at].text), extensions, false))
+        return stock(name, "requested", expand(split_builtin(all[at].text), extensions, false))
     }
     if name.starts_with("seclists/") {
         let file = vein.text.after(name, "/")
         let text = read_seclists(seclists, file)
         if text.is_empty() { fail BadList { name: name.clone(), why: "not in ${if seclists.is_empty() { "an installed SecLists" } else { seclists }}" } }
-        return source(name, "requested", expand(split_file(text), extensions, append))
+        return stock(name, "requested", expand(split_file(text), extensions, append))
     }
     let words = split_file(read(name)?)
     if words.is_empty() { fail BadList { name: name.clone(), why: "no entries" } }
@@ -148,7 +159,7 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
         if reason.is_empty() || out.any({ s => s.name == name }) { continue }
         let words = expand(split_file(read_seclists(dir, file)), extensions, false)
         let rooted = !ANYWHERE.any({ a => a == tag }) || file == "quickhits.txt"
-        if !words.is_empty() { out.push(Source { rooted, ..source(name, reason, words) }) }
+        if !words.is_empty() { out.push(Source { rooted, ..stock(name, reason, words) }) }
     }
     let bare: Vec<str> = []
     for w in split_file(read_seclists(dir, "common.txt")) {
@@ -157,7 +168,7 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
     for page in PAGES {
         let (ext, tech) = page.clone()
         if bare.is_empty() || !extensions.contains(ext) || !serves(p, ext, tech) { continue }
-        out.push(source("common.$ext", "target serves .$ext pages", ["$w.$ext" for w in bare]))
+        out.push(stock("common.$ext", "target serves .$ext pages", ["$w.$ext" for w in bare]))
     }
     out.sort_by { a, b => a.words.len().cmp(b.words.len()) }
     out
@@ -200,15 +211,17 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
         let own = named(l.1, o.seclists, extensions, explicit)?
         // Two technologies may each have a list with the same file name.
         own.name = "${l.0}:${own.name}"
+        own.stock = false
         own.reason = "yours for ${p.techs[at].name}"
         auto.push(own)
     }
+    let lead = auto.len()
     let all = catalog()
     for tier in [Tier.Specific, Tier.Language, Tier.Exposure, Tier.General] {
         for tech in ranked {
             for e in all {
                 if e.tier != tier || !e.tags.contains(tech.id) || auto.any({ s => s.name == e.name }) { continue }
-                auto.push(Source { rooted: tier == .Specific, ..source(e.name, "${tech.name} ${tech.confidence}%", split_builtin(e.text)) })
+                auto.push(Source { rooted: tier == .Specific, ..stock(e.name, "${tech.name} ${tech.confidence}%", split_builtin(e.text)) })
             }
         }
         for e in all {
@@ -217,12 +230,12 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
                 for ext in extensions {
                     let why = suggested.find_index({ s => s.0 == ext && !explicit })
                     let reason = if why is .Some(at) { suggested[at].1.clone() } else { "requested" }
-                    auto.push(source("names.$ext", reason, expand(split_builtin(e.text), [ext.clone()], false)))
+                    auto.push(stock("names.$ext", reason, expand(split_builtin(e.text), [ext.clone()], false)))
                 }
                 continue
             }
             let reason = if e.name == "api" { api_signal(p, t.host) } else { "any target" }
-            if !reason.is_empty() { auto.push(source(e.name, reason, split_builtin(e.text))) }
+            if !reason.is_empty() { auto.push(stock(e.name, reason, split_builtin(e.text))) }
         }
         if tier == .Exposure && o.mutations {
             let words = host_words(t.hostname(), p.cert_names)
@@ -233,11 +246,63 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
     if !o.exclude.contains("seclists") {
         for s in from_seclists(p, t.host, o.seclists, extensions) { auto.push(s.clone()) }
     }
-    for s in auto {
+    let listed: Vec<Source> = []
+    for i in 0..auto.len() {
+        let s = auto[i].clone()
         let base = vein.text.before(s.name, ".")
         if s.words.is_empty() || o.exclude.contains(s.name) || (base == "names" && o.exclude.contains(base)) { continue }
-        out.push(s.clone())
+        if i < lead { out.push(s) } else { listed.push(s) }
     }
+    for s in promote(listed, o) { out.push(s.clone()) }
+    out
+}
+
+/// Splits what worked before off each list and puts it ahead of all of them. Both parts keep the
+/// list's name and nature, so results, recursion and later counts treat them as the one list.
+priv fn promote(listed: Vec<Source>, o: Options) -> Vec<Source> {
+    let wanted: Map<str, Set<str>> = Map.new()
+    for p in o.proven {
+        let words = wanted.remove(p.0) ?? Set.new()
+        let _ = words.insert(p.1.clone())
+        wanted.insert(p.0.clone(), words)
+    }
+    let here: Set<(str, str)> = Set.new()
+    for s in listed {
+        let .Some(words) = wanted.get_view(s.name) else { continue }
+        for w in s.words { if s.stock && words.contains(w) { let _ = here.insert((s.name.clone(), w.clone())) } }
+    }
+    let first: Map<str, Vec<str>> = Map.new()
+    let chosen: Set<(str, str)> = Set.new()
+    for p in o.proven {
+        if chosen.len() >= o.ahead { break }
+        if here.contains(p) && chosen.insert(p.clone()) { first.push_entry(p.0.clone(), p.1.clone()) }
+    }
+    let out: Vec<Source> = []
+    let rest: Vec<Source> = []
+    for s in listed {
+        let .Some(words) = first.lookup(s.name) else {
+            rest.push(s.clone())
+            continue
+        }
+        out.push(Source { reason: "found in earlier scans", words, ..s.clone() })
+        let left: Vec<str> = []
+        for w in s.words { if !chosen.contains((s.name.clone(), w.clone())) { left.push(w.clone()) } }
+        if !left.is_empty() { rest.push(Source { words: left, ..s.clone() }) }
+    }
+    out.append_cloned(rest)
+    out
+}
+
+/// Endings that say nothing about who asked for them.
+const USUAL: str = "php,php5,phtml,aspx,ashx,asmx,asp,svc,jsp,jspx,jsf,do,action,cfm,cgi,pl,py,rb,html,htm,xhtml,js,json,xml,yml,yaml,txt,csv,log,sql,db,conf,config,ini,env,bak,old,zip,tar,gz,tgz,rar,7z"
+
+/// Extensions from the user that may be peculiar to one target.
+pub fn unusual_extensions(o: Options) -> Vec<str> {
+    let usual = vein.text.items(USUAL)
+    let out: Vec<str> = []
+    for e in o.extensions { vein.text.push_unique(mut out, e.replace(".", "")) }
+    for x in o.tech_extensions { vein.text.push_unique(mut out, x.1.replace(".", "")) }
+    out.retain({ e => !usual.contains(e.lower()) })
     out
 }
 
