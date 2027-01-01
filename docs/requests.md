@@ -57,3 +57,5 @@ vein -rr login.txt -u https://staging.example.com/api/   # same, somewhere else
 ## Proxies
 
 `-p http://127.0.0.1:8080` sends everything for the target through a proxy, `http` or `socks5`. Downloads and AI requests don't use it.
+
+`-vc` checks the target's certificate through a proxy as well. For `https` targets, an `http` proxy only learns the host name and port, never your `-H` headers.

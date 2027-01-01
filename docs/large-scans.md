@@ -19,6 +19,8 @@ vein scans 10 targets side by side, and `-bs` changes that. Targets on the same 
 
 `0` means no limit for `-rl` and `-trl`. A higher `-rl` raises the default total, but never a `-trl` you give yourself. When a target answers 429, vein waits as long as it asks for, up to 30 seconds, and goes on more slowly.
 
+Targets scanned side by side share `-trl` evenly: with 10 of them and the default of 300, each gets about 30 requests per second. The time vein announces for a target takes that into account, but not a slow server or what the scan finds on the way.
+
 `-stats` shows the pace and progress every few seconds.
 
 ## Recursion
