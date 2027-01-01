@@ -65,7 +65,8 @@ struct Watch {
     logins: Map<str, u64> = Map.new()
 }
 
-fn blocky(status: u64) -> bool { status == 403 || status == 406 || status == 429 || status == 503 }
+/// Refusals, and what a proxy says when the server behind it is down.
+fn blocky(status: u64) -> bool { [403u64, 406, 429, 502, 503, 504].any({ s => s == status }) }
 
 /// An answer that a target gives rather than a firewall or a broken server.
 fn sound(status: u64) -> bool { status != 0 && status < 500 && !blocky(status) }

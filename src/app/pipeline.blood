@@ -174,7 +174,8 @@ priv fn lessons(plan: Plan, lists: vein.wordlist.Options, engine: vein.scan.Engi
 
 priv fn refused_line(t: vein.target.Target, r: vein.scan.Refusal, resumed: bool) -> str {
     let end = if resumed { ". This was another try, so it counts as finished now" } else { "" }
-    "${t.host} refused its front page and ${r.refused} of ${r.asked} requests (status ${r.status}), which says nothing about what exists there. It may answer a slower scan (-rl 5 -c 1), another address or your browser's cookies (-H \"Cookie: ...\")$end"
+    let help = if r.status >= 500 { "The server may be down or overloaded: look at it in a browser, then try again or more slowly (-rl 5 -c 1)" } else { "It may answer a slower scan (-rl 5 -c 1), another address or your browser's cookies (-H \"Cookie: ...\")" }
+    "${t.host} refused its front page and ${r.refused} of ${r.asked} requests (status ${r.status}), which says nothing about what exists there. $help$end"
 }
 
 priv fn login_line(t: vein.target.Target, r: vein.scan.Refusal) -> str {

@@ -52,7 +52,7 @@ The same happens when connections are dropped: after `-mhe` errors in a row (30)
 
 A target that is already rate limiting when the scan starts is waited for in the same way. When it refuses its front page and made-up names alike from the start, vein warns and scans on, since some sites always answer like that. If the refusals end, it asks again for what they swallowed. It also fingerprints the target once more and adds the paths and wordlists that turn up. The same happens when the block began in the middle of the fingerprint, as soon as a made-up name or a path that was refused then gets a proper answer. `-nfp` and `-na` turn that off. With `-mw`, listed words that are still waiting to be asked again then give their places to better ones, so a folder costs at most twice the limit in listed words, unless another block follows.
 
-Some blocks are over before they can be noticed. So a path that is refused like a block would (403, 406, 429 or 503) is asked for once more before it counts as a finding.
+Some blocks are over before they can be noticed. So a path that is refused like a block would (403, 406, 429, or 502 to 504) is asked for once more before it counts as a finding.
 
 If a target refuses nearly everything to the end, vein says so, because an empty result then says nothing about what exists there. The progress is saved, and `-resume` asks for the refused paths again. Try it more slowly, from another address, or with your browser's cookies. A target that refuses them again counts as finished.
 
