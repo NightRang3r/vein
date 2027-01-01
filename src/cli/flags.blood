@@ -126,6 +126,7 @@ pub fn groups() -> Vec<Group> {
         ] },
         Group { title: "RATE-LIMIT", flags: [
             number("rl", "rate-limit", "maximum number of requests to send per second to each target (0 = unlimited)", "150"),
+            number("trl", "total-rate-limit", "maximum number of requests to send per second to all targets together (0 = unlimited), raised to -rate-limit when only that is higher", "300"),
             number("c", "concurrency", "maximum number of requests in flight for each target", "40"),
             number("bs", "bulk-size", "maximum number of targets to scan in parallel, never two on the same host", "10"),
         ] },

@@ -75,7 +75,7 @@ fn Ledger.settle(mut l: Ledger, root: str, saved: Option<vein.scan.Saved>) {
 }
 
 priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) needs {
-    vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, std.sys.Fs, std.sys.Random, std.sys.Clock
+    vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, vein.http.Pace, std.sys.Fs, std.sys.Random, std.sys.Clock
 } {
     let config = m.http.clone()
     let output = m.plan.options.output.clone()
@@ -107,7 +107,7 @@ priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) need
 /// Visits all targets, `width` hosts at a time, and answers the ledger. Ctrl+C and the time limit
 /// (a clock reading, 0 for none) are watched here for all of them.
 pub fn sweep(m: Mission, targets: Vec<vein.target.Target>, width: u64, deadline: u64, move ledger: Ledger) -> Ledger needs {
-    vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Signals, std.tasks.Tasks
+    vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, vein.http.Pace, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Signals, std.tasks.Tasks
 } {
     let hosts = by_host(targets)
     let shared = Mutex.new(move ledger)

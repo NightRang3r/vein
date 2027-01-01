@@ -63,6 +63,7 @@ pub struct Options {
     pub proxy: str
     pub follow: bool
     pub rate_limit: u64
+    pub total_rate_limit: u64
     pub concurrency: u64
     pub bulk_size: u64
     pub timeout: u64
@@ -80,7 +81,16 @@ pub struct Options {
     pub help: bool
 }
 
+/// The limits for each target and for all together, 0 for none. An own total also holds for a single
+/// target. The default one gives way, so that `-rl 500` does what it says.
+priv fn rates(v: Values) -> (u64, u64) {
+    let (each, total) = (v.number("rate-limit"), v.number("total-rate-limit"))
+    if v.text("total-rate-limit").is_empty() { return (each, if each == 0 { 0 } else { std.num.max(each, total) }) }
+    if total > 0 && (each == 0 || each > total) { (total, total) } else { (each, total) }
+}
+
 pub fn Options.from(v: Values) -> Options {
+    let (rate_limit, total_rate_limit) = rates(v)
     Options {
         targets: v.list("target"),
         list: v.text("list"),
@@ -142,7 +152,8 @@ pub fn Options.from(v: Values) -> Options {
         user_agent: v.text("user-agent"),
         proxy: v.text("proxy"),
         follow: v.on("follow-redirects"),
-        rate_limit: v.number("rate-limit"),
+        rate_limit,
+        total_rate_limit,
         concurrency: std.num.clamp(v.number("concurrency"), 1, 500),
         bulk_size: std.num.clamp(v.number("bulk-size"), 1, 100),
         timeout: std.num.max(v.number("timeout"), 1),

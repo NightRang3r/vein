@@ -74,6 +74,8 @@ priv struct State {
     /// Earliest time the next target request may start, and the current spacing between them.
     next_ns: u64 = 0
     spacing_ns: u64 = 0
+    /// The turn taken among all targets for the next request, 0 before one is taken.
+    turn_ns: u64 = 0
     /// The spacing the user asked for, and answers since the target last complained.
     usual_ns: u64 = 0
     calm: u64 = 0
@@ -90,7 +92,7 @@ priv struct State {
 /// any thread, so libcurl's global state is set up by then.
 priv fn start(config: Config) -> Mutex<State> needs { Curl, Mem } {
     let _ = Curl.global_init(3)
-    let spacing: u64 = if config.rate_limit == 0 { 0 } else { 1_000_000_000 / config.rate_limit }
+    let spacing = spacing_of(config.rate_limit)
     let state = State { config: config.clone(), multi: Curl.multi_init(), scratch: Mem.calloc(1, 64), spacing_ns: spacing, usual_ns: spacing, mark_ns: std.perf.now_ns() }
     for _ in 0..std.num.max(state.config.concurrency, 1) {
         let room = std.num.max(state.config.max_body, API_MAX_BODY) + 65_536
@@ -191,16 +193,22 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
     s.stats.requests += 1
 }
 
-/// Starts queued requests while slots and the rate limit allow.
-priv fn fill(mut s: State) needs { Curl, Mem } {
+/// When the next target request may start. The target's own pace comes first, so one that is paused
+/// takes no turn from the others.
+priv fn due(mut s: State, now: u64) -> u64 needs { Pace } {
+    s.next_ns = std.num.max(s.next_ns, catch_up(now))
+    if s.next_ns > now { return s.next_ns }
+    if s.turn_ns == 0 { s.turn_ns = Pace.turn(now) }
+    s.turn_ns
+}
+
+/// Starts queued requests while slots and the rate limits allow.
+priv fn fill(mut s: State) needs { Curl, Mem, Pace } {
     while s.active < s.slots.len() {
-        let limited = s.queue.front() is .Some(front) && front.lane == .Target && s.spacing_ns > 0
-        if limited {
+        if s.queue.front() is .Some(front) && front.lane == .Target {
             let now = std.perf.now_ns()
-            // Allow a tenth of a second of catch-up so short stalls don't lower the average rate.
-            let floor = if now > 100_000_000 { now - 100_000_000 } else { 0 }
-            if s.next_ns < floor { s.next_ns = floor }
-            if s.next_ns > now { return }
+            if due(mut s, now) > now { return }
+            s.turn_ns = 0
             s.next_ns += s.spacing_ns
         }
         let .Some(req) = s.queue.pop_front() else { return }
@@ -316,7 +324,7 @@ priv fn reap(mut s: State) -> Option<Response> needs { Curl, Mem } {
 }
 
 /// Once the run is to stop, nothing is waited for any more.
-priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem, vein.stop.Stop } {
+priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem, Pace, vein.stop.Stop } {
     if s.refused.pop_front() is .Some(r) { return .Some(r) }
     let until = std.perf.now_ns() + limit_ms * 1_000_000
     while (s.active > 0 || s.queue.len() > 0) && !vein.stop.requested() {
@@ -326,13 +334,14 @@ priv fn step(mut s: State, limit_ms: u64) -> Option<Response> needs { Curl, Mem,
         let now = std.perf.now_ns()
         if limit_ms > 0 && now >= until { return .None }
         let waiting = s.queue.len() > 0 && s.active < s.slots.len()
-        let wait_ms: u64 = if waiting && s.next_ns > now { std.num.clamp((s.next_ns - now) / 1_000_000, 1, 200) } else { 200 }
+        let next = std.num.max(s.next_ns, s.turn_ns)
+        let wait_ms: u64 = if waiting && next > now { std.num.clamp((next - now) / 1_000_000, 1, 200) } else { 200 }
         let _ = Curl.multi_poll(s.multi, 0, 0, wait_ms.to_i32(), s.scratch + 24)
     }
     .None
 }
 
-pub layer Http.Live(move config: Config): Http needs { Curl, Mem, vein.stop.Stop } {
+pub layer Http.Live(move config: Config): Http needs { Curl, Mem, Pace, vein.stop.Stop } {
     let state: Mutex<State> = start(config)
     defer shut(state)
 

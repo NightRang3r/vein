@@ -1,0 +1,27 @@
+/// One speed limit for all targets together, next to the one each target has for itself.
+namespace vein.http
+
+pub shareable service Pace {
+    /// Takes the next free turn and answers when it is, which may be before `now`. Every caller
+    /// waits for its turn before it takes another, so busy targets go round and none is left out.
+    fn turn(now: u64) -> u64;
+}
+
+/// Time between two requests, 0 without a limit.
+fn spacing_of(per_second: u64) -> u64 { if per_second == 0 { 0 } else { 1_000_000_000 / per_second } }
+
+/// How far back unused time still counts: a tenth of a second, so short stalls don't lower the average rate.
+fn catch_up(now: u64) -> u64 { if now > 100_000_000 { now - 100_000_000 } else { 0 } }
+
+pub layer Pace.Live(per_second: u64): Pace {
+    let next: Mutex<u64> = Mutex.new(0)
+
+    fn turn(now: u64) -> u64 {
+        if per_second == 0 { return now }
+        next.with { mut n =>
+            let at = std.num.max(n, catch_up(now))
+            n = at + spacing_of(per_second)
+            at
+        }
+    }
+}

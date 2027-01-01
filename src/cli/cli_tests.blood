@@ -43,3 +43,11 @@ test "flag names are unique" {
     }
     assert usage({ _, text => text.clone() }).contains("-mc, -match-code string")
 }
+
+test "the total limit gives way unless it is given" {
+    let cases: Vec<(str, u64, u64)> = [("", 150, 300), ("-rl 500", 500, 500), ("-rl 0", 0, 0), ("-rl 50", 50, 300), ("-trl 100", 100, 100), ("-rl 500 -trl 200", 200, 200), ("-trl 0", 150, 0), ("-rl 0 -trl 40", 40, 40)]
+    for (args, each, total) in cases {
+        let o = Options.from(parse(vein.text.items(args.replace(" ", ",")))?)
+        assert o.rate_limit == each && o.total_rate_limit == total
+    }
+}

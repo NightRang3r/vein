@@ -33,3 +33,36 @@ test "requests refused together slow the pace once" {
     assert s.spacing_ns == 200_000_000 && s.stats.throttled == 3 && s.queue.len() == 3
     assert !back_off(mut s, Request { attempt: MAX_THROTTLE_RETRIES, ..Request.get("http://a/x") }, no)
 }
+
+const SECOND: u64 = 1_000_000_000
+
+test "turns keep the total pace and catch up a little" {
+    provide { Pace.Live(100) } {
+        let first = Pace.turn(SECOND)
+        assert first == SECOND - 100_000_000
+        for n in 1u64..50 { assert Pace.turn(SECOND) == first + n * 10_000_000 }
+        assert Pace.turn(5 * SECOND) == 5 * SECOND - 100_000_000
+    }
+    provide { Pace.Live(0) } { for _ in 0u64..3 { assert Pace.turn(SECOND) == SECOND } }
+}
+
+test "busy targets take turns and a paused one takes none" {
+    provide { Pace.Live(100) } {
+        let all = [State { config: Config {} } for _ in 0u64..3]
+        all[2].next_ns = 3 * SECOND
+        let sent: Vec<u64> = [0, 0, 0]
+        for ms in 1000u64..3000 {
+            let now = ms * 1_000_000
+            // The first target asks first every time, and as often as it can.
+            for i in 0..all.len() {
+                while due(mut all[i], now) <= now {
+                    all[i].turn_ns = 0
+                    sent[i] += 1
+                }
+            }
+        }
+        assert sent[2] == 0 && all[2].turn_ns == 0
+        assert sent[0] + sent[1] >= 200 && sent[0] + sent[1] <= 212
+        assert sent[1] >= 95
+    }
+}

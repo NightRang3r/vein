@@ -78,7 +78,9 @@ priv fn work(asked: vein.cli.Options) needs {
         plan, finished: earlier.finished.clone(), scans, tagged: targets.len() > 1,
     }
     let deadline = if limit is .Some(s) { started + s * 1_000_000_000 } else { 0 }
-    let ledger = sweep(mission, targets, o.bulk_size, deadline, Ledger { progress: Progress { path, finished: earlier.finished.clone() }, earlier: earlier.stopped.clone() })
+    let ledger = provide { vein.http.Pace.Live(o.total_rate_limit) } {
+        sweep(mission, targets, o.bulk_size, deadline, Ledger { progress: Progress { path, finished: earlier.finished.clone() }, earlier: earlier.stopped.clone() })
+    }
     if !ledger.broken.is_empty() { fail halt(ledger.broken) }
     let progress = ledger.whole()
     let total = ledger.total

@@ -43,7 +43,7 @@ pub fn prepare_library(o: vein.cli.Options, dir: str) needs {
 } fails { Halt } {
     let config = vein.http.Config { concurrency: 8, rate_limit: 0, retries: 2, max_body: 33_554_432 }
     let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
-    provide { vein.http.Http.Live(move config) } {
+    provide { vein.http.Pace.Live(0), vein.http.Http.Live(move config) } {
         if o.check_updates || o.update { vein.library.ensure(dir, vein.wordlist.seclists_files(), now, o.update) }
         if !o.seclists.is_empty() { return }
         let named = o.wordlists.clone()
