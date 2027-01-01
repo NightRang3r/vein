@@ -68,6 +68,6 @@ pub struct Options {
     pub keep_session: bool = false
     pub probe: vein.request.Probe = vein.request.Probe.plain()
     pub excluded: vein.target.Excluded = vein.target.Excluded.none()
-    /// How deep to fingerprint once more when the first time only met a block, 0 for never.
+    /// How deep to fingerprint once more when the first time met a block, 0 for never.
     pub fp_level: u64 = 0
 }

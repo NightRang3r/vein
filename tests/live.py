@@ -661,6 +661,30 @@ def fingerprint_after_a_block(vein):
 
 
 @case
+def fingerprint_cut_by_a_block(vein):
+    """a block that began behind the front page hides nothing either, and costs other targets nothing"""
+    robots = reply("Disallow: /from-robots\n", kind="text/plain")
+    def scan(blocked, missing=reply("nothing", 404), **odd):
+        asked = itertools.count(1)
+        def guarded(page):
+            return lambda r: reply("<title>Blocked</title>", 403) if next(asked) in blocked else page
+        pages = {"/": reply("<title>Home</title>welcome"), "/robots.txt": robots, **planted("from-robots", "late"), "/wp-login.php": reply('<input id="user_login">')}
+        pages.update({f"/{p}": reply("no", status) for p, status in odd.items()})
+        with Site({p: guarded(a) for p, a in pages.items()}, missing=guarded(missing)) as site:
+            words = vein.file("own.txt", "\n".join(["robots.txt", "actuator", *misses(200), "late"]))
+            return site, vein.run("-u", site.url, "-rl", 0, "-fpl", 2, "-nm", "-aw", words)
+    # From the made-up names on, and only after them, when nothing but a path tells that it is over.
+    for start in (3, 17):
+        site, got = scan(range(start, 50))
+        check({"/from-robots", "/late", "/wp-login.php"} <= set(got.paths), f"blocked from request {start}: only found {got.paths}")
+        check("Newly identified: " in got.err and "WordPress" in got.err, "what is new was not logged")
+        same(len([r for r in site.log if r.method == "VEIN"]), 2, "fingerprints")
+    for missing in (404, 403):
+        site, got = scan((), reply("nothing", missing), actuator=403, graphql=401)
+        same(len([r for r in site.log if r.method == "VEIN"]), 1, f"fingerprints of a target that answers {missing}")
+
+
+@case
 def refused_to_the_end(vein):
     """a target that refuses everything is named at the end, and asked again once with -resume"""
     saved = vein.dir / "vein" / "resume"

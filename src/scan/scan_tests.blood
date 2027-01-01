@@ -357,6 +357,56 @@ test "only a target that was blocking is fingerprinted again" {
     }
 }
 
+test "a block that began in the middle of the fingerprint leads to another one" {
+    // Blocked from the made-up names on, or only after them. Over before the scan, after a pause,
+    // and with a front page that is never refused. Last, just a path tells that it is over.
+    for (missing, refused, to, open) in [(403u64, "robots.txt", 0u64, false), (404, "robots.txt", 12, false), (404, "robots.txt", 40, true), (403, "robots.txt", 40, true), (404, "p3", 0, false)] {
+        let site = vein.http.Site { block_from: if to > 0 { 1 } else { 0 }, block_to: to, block: html(403, "denied") }
+            .with("/", blog()).page("/wp-login.php", 200, "user_login").page("/hidden-page", 200, "hidden").page("/p290", 200, "late")
+        if open { site = vein.http.Site { block_from: 2, ..site } }
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            o.mutations = false
+            o.fp_level = 2
+            let e = engine(o)?
+            e.profile.status = 200
+            e.profile.missing = missing
+            e.profile.answers.insert("http://a.com/$refused", 403)
+            e.add(list(numbered(300)))
+            e.run()
+            assert e.stopped == "" && found(e) == ["/hidden-page", "/p290", "/wp-login.php"]
+            assert e.profile.has("wordpress") && e.profile.missing == 404 && e.options.fp_level == 0
+        }
+    }
+}
+
+test "a site that always refuses some paths is fingerprinted once" {
+    // Some paths, every unknown one, and a block that began after the fingerprint and stays.
+    for (missing, from) in [(404u64, 0u64), (403, 0), (404, 200)] {
+        let counts: Vec<u64> = []
+        for level in [0u64, 3] {
+            let site = vein.http.Site { fallback: html(missing, "no"), block_from: from, block_to: 100_000 }
+                .with("/", html(200, "front")).with("*.php", html(403, "no")).with("/actuator", html(401, "no")).with("/graphql", html(503, "no"))
+            provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                let t = vein.target.parse("http://a.com")?
+                let board = vein.fingerprint.Board.new(vein.fingerprint.parse_signatures(vein.fingerprint.BUILTIN)?)
+                let o = options()?
+                o.fp_level = level
+                let profile = vein.fingerprint.run(t, mut board, 3)
+                assert profile.missing == missing && profile.answers.lookup("http://a.com/wp-login.php") == .Some(403)
+                let e = Engine.new(t, move profile, move board, vein.wordlist.Options {}, move o)
+                e.add(list(e.board.probe_paths()))
+                e.add(list(numbered(300)))
+                e.run()
+                assert e.options.fp_level == level
+                counts.push(vein.http.Http.stats().requests)
+            }
+        }
+        assert counts[0] == counts[1]
+    }
+}
+
 test "paths asked for before it was known that they ignore case are not repeated" {
     let site = vein.http.Site { block_from: 1, block_to: 40, block: html(403, "denied") }
         .with("/", html(200, "<script src=\"/app.js\"></script>")).with("/app.js", typed("text/javascript", "x = 1")).with("/APP.JS", typed("text/javascript", "x = 1"))

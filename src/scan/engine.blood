@@ -403,6 +403,8 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
     if !e.watch.settled {
         e.watch.silent = e.watch.phase == .Paused && e.watch.new_front == 0 && e.watch.new_missing == 0
         e.watch.wrong = if e.watch.silent { r.error.clone() } else { e.watch.settle() }
+        // A made-up name refused only now: what the fingerprint was refused may be the same block.
+        if blocky(e.watch.new_missing) && e.profile.answers.values_view().any({ s => blocky(s) }) { e.profile.missing = e.watch.new_missing }
         if e.watch.wrong.is_empty() && e.watch.doubtful() { vein.console.warn("${e.target.host} refuses its front page and made-up names alike (status ${e.watch.missing}), which may be a block") }
     } else if e.watch.wrong.is_empty() && e.watch.lifted() {
         reopened = true
@@ -470,13 +472,20 @@ fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
     e.baselines = kept
 }
 
-/// Whether the fingerprint only met a block, and the latest control answers show that it is over.
+/// Whether the fingerprint met a block, and the latest control answers show that it is over.
 priv fn Engine.outlived(e: Engine, reopened: bool) -> bool {
     let (then, front) = (e.profile.status, e.watch.new_front)
-    if e.options.fp_level == 0 || !blocky(then) { return false }
-    if then == 429 || reopened { return sound(front) || sound(e.watch.new_missing) }
-    // The profile only knows how the front page answers GET.
-    sound(front) && e.options.probe.methods[0] == "GET"
+    if e.options.fp_level == 0 { return false }
+    if then == 429 || reopened && blocky(then) { return sound(front) || sound(e.watch.new_missing) }
+    // The profile only knows how GET is answered.
+    e.options.probe.methods[0] == "GET" && (blocky(then) && sound(front) || blocky(e.profile.missing) && sound(e.watch.new_missing))
+}
+
+/// Whether a path that the fingerprint was refused gets through now. A site that always refuses it
+/// never gives this away, and neither costs a request.
+priv fn Engine.admitted(e: Engine, job: Job, r: vein.http.Response) -> bool {
+    if e.options.fp_level == 0 || job.method != "GET" || !r.ok() || !sound(r.status) { return false }
+    blocky(e.profile.answers.lookup(e.target.at(job.path)) ?? 0)
 }
 
 /// Fingerprints again, and queues what that adds ahead of everything still waiting: the paths it
@@ -549,6 +558,7 @@ priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.h
         if e.options.max_errors > 0 && e.errors >= e.options.max_errors { e.check() }
         return
     }
+    if e.admitted(job, r) { e.stale = true }
     let suspicious = e.watch.note(r.tag, r)
     if e.watch.unusual(r) { e.watch.held.push(Held { tag: r.tag, job, reply: r }) } else { e.handle(job, r) }
     for h in e.watch.release(e.options.window / 2) { e.handle(h.job, h.reply) }

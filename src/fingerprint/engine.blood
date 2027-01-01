@@ -21,10 +21,19 @@ pub struct Profile {
     /// Methods from the `Allow` header.
     pub methods: Vec<str> = []
     pub case_insensitive: bool = false
+    /// How a made-up name was answered, 0 when unknown.
+    pub missing: u64 = 0
+    /// Statuses of everything else that was asked for, by address. What was refused may have met a
+    /// block, which only later answers can tell.
+    pub answers: Map<str, u64> = Map.new()
     pub error: str = ""
 }
 
 pub fn Profile.has(p: Profile, id: str) -> bool { p.techs.any({ t => t.id == id }) }
+
+priv fn Profile.note(mut p: Profile, got: Vec<vein.http.Response>) {
+    for r in got { if r.ok() && r.method == "GET" { p.answers.insert(r.url.clone(), r.status) } }
+}
 
 const MAX_SCRIPTS: u64 = 15
 const MAX_HOPS: u64 = 5
@@ -96,7 +105,7 @@ priv fn read_front(t: vein.target.Target, start: str, mut b: Board, mut out: Pro
 
 /// Asks for things that don't exist: error pages name servers and frameworks, and a different
 /// refusal for `x.php` than for `x` means something handles PHP.
-priv fn read_refusals(t: vein.target.Target, mut b: Board) -> str needs { vein.http.Http, std.sys.Random } {
+priv fn read_refusals(t: vein.target.Target, mut out: Profile, mut b: Board) -> str needs { vein.http.Http, std.sys.Random } {
     let name = random_name()
     let reqs: Vec<vein.http.Request> = [
         vein.http.Request.get("${t.root()}$name"),
@@ -108,6 +117,7 @@ priv fn read_refusals(t: vein.target.Target, mut b: Board) -> str needs { vein.h
     for h in HANDLERS { reqs.push(vein.http.Request.get("${t.root()}$name.${h.0}")) }
     let got = vein.http.fetch_all(move reqs)
     let missing = got[0].body.lower()
+    out.missing = got[0].status
     for r in got {
         // A wildcard site answers 200 to everything: that body is a page, not a refusal.
         if r.ok() && r.status >= 400 { b.observe_error(Page.from(r, "")) }
@@ -126,7 +136,7 @@ priv fn read_refusals(t: vein.target.Target, mut b: Board) -> str needs { vein.h
     missing
 }
 
-priv fn read_favicon(t: vein.target.Target, front: Page, mut b: Board) -> str needs { vein.http.Http } {
+priv fn read_favicon(t: vein.target.Target, front: Page, mut out: Profile, mut b: Board) needs { vein.http.Http } {
     let path = "/favicon.ico"
     for tag in tags(front.body, front.lower, "link") {
         if attribute(tag, "rel").lower().contains("icon") && t.resolve(front.path, attribute(tag, "href")) is .Some(p) {
@@ -135,16 +145,17 @@ priv fn read_favicon(t: vein.target.Target, front: Page, mut b: Board) -> str ne
         }
     }
     let r = vein.http.fetch(vein.http.Request { url: t.at(path), want_raw: true })
-    if !r.ok() || r.status != 200 || r.raw.is_empty() || r.content_type() == "text/html" { return "" }
-    let hash = favicon_hash(r.raw)
-    b.observe_favicon(hash)
-    hash
+    out.note([r.clone()])
+    if !r.ok() || r.status != 200 || r.raw.is_empty() || r.content_type() == "text/html" { return }
+    out.favicon = favicon_hash(r.raw)
+    b.observe_favicon(out.favicon)
 }
 
-priv fn read_probes(t: vein.target.Target, mut b: Board, missing: str) needs { vein.http.Http } {
+priv fn read_probes(t: vein.target.Target, mut out: Profile, mut b: Board, missing: str) needs { vein.http.Http } {
     let paths = b.probe_paths()
     let prefix = vein.text.slice(t.base, 0, t.base.len() - 1)
     let got = vein.http.fetch_all([vein.http.Request.get(t.at("$prefix$p")) for p in paths])
+    out.note(got)
     for i in 0..got.len() {
         let r = got[i].clone()
         if !r.ok() || r.status == 404 || r.status == 429 { continue }
@@ -163,6 +174,7 @@ priv fn read_sitemaps(t: vein.target.Target, first: vein.http.Response, listed: 
     named = named.filter { p => p != "/sitemap.xml" }
     let replies: Vec<vein.http.Response> = [first.clone()]
     replies.append_cloned(vein.http.fetch_all([vein.http.Request { url: t.at(p), want_raw: true } for p in named]))
+    out.note(replies)
     let found: Vec<Vec<str>> = []
     let children: Vec<str> = []
     for r in replies {
@@ -197,6 +209,7 @@ priv fn read_well_known(t: vein.target.Target, mut out: Profile, mut b: Board) n
         vein.http.Request.get(t.at("/sitemap.xml")),
         vein.http.Request { url: t.root(), method: "OPTIONS" },
     ])
+    out.note(got)
     let listed: Vec<str> = []
     if got[0].status == 200 && got[0].content_type() != "text/html" {
         absorb(mut out.paths, robots_paths(t, got[0].body))
@@ -217,6 +230,7 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
     }
     if sources.is_empty() { return }
     let got = vein.http.fetch_all([vein.http.Request.get(t.at(p)) for p in sources])
+    out.note(got)
     let sample: Option<u64> = .None
     for i in 0..got.len() {
         let r = got[i].clone()
@@ -267,10 +281,10 @@ priv fn run_from(t: vein.target.Target, start: str, mut b: Board, level: u64) ->
     if !out.error.is_empty() { return out }
     if front.status < 300 { out.words = page_words(front) }
     if level >= 2 {
-        let missing = read_refusals(t, mut b)
-        out.favicon = read_favicon(t, front, mut b)
+        let missing = read_refusals(t, mut out, mut b)
+        read_favicon(t, front, mut out, mut b)
         read_well_known(t, mut out, mut b)
-        read_probes(t, mut b, missing)
+        read_probes(t, mut out, mut b, missing)
         if level >= 3 { read_scripts(t, front, mut out, mut b, missing) }
     }
     out.techs = b.verdict()
