@@ -23,7 +23,7 @@ const FORGIVEN: u64 = 2000
 enum Phase { Normal, Checking, Paused }
 
 @derive(Copy, Eq)
-enum Control { None, Front, Missing }
+enum Control { None, Front, Missing, Login }
 
 struct Held { job: Job, reply: vein.http.Response, tag: u64 }
 
@@ -59,10 +59,49 @@ struct Watch {
     doubted: Vec<Job> = []
     /// Requests for paths that were dealt with, those included.
     checked: u64 = 0
-    /// The login the latest control requests were sent to, and how many of those paths led to each.
-    front_login: str = ""
-    missing_login: str = ""
-    logins: Map<str, u64> = Map.new()
+    /// Where the latest control requests were sent, and how many of those paths led to each place.
+    front_to: str = ""
+    missing_to: str = ""
+    led: Map<str, u64> = Map.new()
+    /// The address the front page was sent to, as it was given.
+    front_at: str = ""
+    /// The page that was read to see whether it is a login, and whether it is one.
+    looked_at: str = ""
+    asks: bool = false
+}
+
+/// Places that requests may be sent to before no more are counted. A login is one of the first.
+const MAX_PLACES: u64 = 100
+
+/// Parts of an address that speak for a login wherever they stand.
+const LOGINS: [str; 12] = ["login", "logon", "signin", "sign-in", "sign_in", "/auth/", "//auth.", "oauth", "/authorize", "/sso/", "//sso.", "/saml"]
+
+/// Names of login pages in other languages. Short ones are part of other words, so they only count
+/// as a whole name.
+const LOGIN_NAMES: str = "anmelden anmeldung einloggen connexion se-connecter authentification iniciar-sesion iniciar-sesi\u{f3}n acceder acceso accedi accesso inloggen aanmelden entrar acessar iniciar-sessao iniciar-sess\u{e3}o zaloguj logowanie giris giri\u{15f} oturum-ac logga-in logg-inn log-ind kirjaudu prihlaseni p\u{159}ihl\u{e1}\u{161}en\u{ed} bejelentkezes autentificare dang-nhap masuk \u{432}\u{445}\u{43e}\u{434} \u{432}\u{43e}\u{439}\u{442}\u{438} \u{30ed}\u{30b0}\u{30a4}\u{30f3} \u{767b}\u{5f55} \u{767b}\u{5165} \u{b85c}\u{adf8}\u{c778}"
+
+/// Whether an address is named like a login.
+fn names_login(to: str) -> bool {
+    let plain = ""
+    std.enc.push_percent_decode_lossy(mut plain, to)
+    plain = "${plain.lower()}/"
+    if LOGINS.any({ w => plain.contains(w) }) { return true }
+    let names = LOGIN_NAMES.split(" ")
+    plain.split("/").any({ part => names.contains(vein.text.before(part, ".").replace("_", "-")) })
+}
+
+/// Links that a login page may have, to help, imprint and the like. A front page has more, and may
+/// have a small login of its own.
+const MAX_LOGIN_LINKS: u64 = 10
+
+/// Whether a page is a login: it asks for a password, and leads to little else.
+fn is_login_page(t: vein.target.Target, page: vein.fingerprint.Page) -> bool {
+    if !vein.fingerprint.tags(page.body, page.lower, "input").any({ tag => vein.fingerprint.attribute(tag, "type").lower() == "password" }) { return false }
+    let links: Vec<str> = []
+    for tag in vein.fingerprint.tags(page.body, page.lower, "a") {
+        if t.resolve(page.path, vein.fingerprint.attribute(tag, "href")) is .Some(p) { vein.text.push_unique(mut links, p) }
+    }
+    links.len() <= MAX_LOGIN_LINKS
 }
 
 /// Refusals, and what a proxy says when the server behind it is down.
@@ -74,8 +113,11 @@ fn sound(status: u64) -> bool { status != 0 && status < 500 && !blocky(status) }
 /// Whether everything was refused at the start, which a closed site and a block have in common.
 fn Watch.doubtful(w: Watch) -> bool { blocky(w.front) && blocky(w.missing) }
 
+/// Whether a place that requests are sent to is a login, going by its name or by what it shows.
+fn Watch.is_login(w: Watch, to: str) -> bool { to == "401" || !to.is_empty() && (w.asks && to == w.looked_at || names_login(to)) }
+
 /// The login that the front page and made-up names lead to alike, empty when there is none.
-fn Watch.login(w: Watch) -> str { if w.front_login == w.missing_login { w.front_login.clone() } else { "" } }
+fn Watch.login(w: Watch) -> str { if w.front_to == w.missing_to && w.is_login(w.front_to) { w.front_to.clone() } else { "" } }
 
 /// Takes the latest control answers as normal. Answers what is wrong when they can only be a block.
 fn Watch.settle(mut w: Watch) -> str {

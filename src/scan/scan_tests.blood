@@ -573,6 +573,37 @@ test "a target that asks everyone for a login says so, and is scanned like any o
     }
 }
 
+test "logins are known by their name in many languages" {
+    for to in ["/anmelden", "/de/Anmelden.html", "/connexion/", "/iniciar-sesion", "/iniciar_sesi%C3%B3n", "/accedi", "/inloggen", "/zaloguj", "/giris.aspx", "/entrar", "/%D0%B2%D1%85%D0%BE%D0%B4", "/%d0%92%d0%a5%d0%9e%d0%94/", "/\u{432}\u{445}\u{43e}\u{434}", "/%E3%83%AD%E3%82%B0%E3%82%A4%E3%83%B3", "https://anmelden.b.com/", "/users/sign_in", "/SAML2/x"] { assert names_login(to) }
+    for to in ["/", "/de/", "/en", "/cookies", "/wartung.html", "/maintenance", "/entrares", "/giriskapisi", "https://b.com/", "/%", "/start"] { assert !names_login(to) }
+}
+
+test "a page that everything leads to is a login when it asks for a password" {
+    let form = "<form><input type=text name=u><INPUT name=p TYPE='password'></form>"
+    let links = std.text.join(["<a href=\"/page$i\">x</a>" for i in 0u64..11], "")
+    // Where to, what is there, whether it's a login, and how often that page is asked for.
+    for (to, body, asks, asked) in [("/willkommen", form.clone(), true, 1u64), ("/index.php?page=in", form.clone(), true, 1), ("/anmelden", "single sign-on", true, 0), ("/de/", "<h1>Hallo</h1>", false, 1), ("/de/", "$links$form", false, 1),
+        ("/cookies", "<input type=checkbox> I agree to password", false, 1), ("/secret/in", form.clone(), false, 0), ("http://b.com/in", form.clone(), false, 0)] {
+        for open in [0u64, 100] {
+            let site = vein.http.Site { fallback: answer(302, to) }.with(to, html(200, body))
+            for i in 0..open { site = site.page("/p$i", 200, "x ".repeat(i + 1)) }
+            provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                let o = options()?
+                o.window = 8
+                o.excluded = vein.target.Excluded.parse(["/secret"])?
+                let e = engine(o)?
+                e.add(list(numbered(300)))
+                e.run()
+                assert e.stopped == "" && e.findings.len() == open
+                assert (if e.refusal() is .Some(r) { r.login } else { "" }) == if asks && open == 0 { vein.text.before(to, "?") } else { "" }
+                if e.refusal() is .Some(r) { assert r.asked == 300 && r.refused == 300 }
+                // Two control requests, and two made-up names for candidates.
+                if open == 0 { assert vein.http.Http.stats().requests == 304 + asked }
+            }
+        }
+    }
+}
+
 test "a login behind a block at the start is still told" {
     let site = vein.http.Site { fallback: html(401, "who are you"), block_from: 1, block_to: 150, block: html(403, "denied") }
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {

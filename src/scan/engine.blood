@@ -396,7 +396,7 @@ pub struct Refusal {
 /// `.None` as well when a good part got other answers, since the target tells paths apart then.
 pub fn Engine.refusal(e: Engine) -> Option<Refusal> {
     let login = e.watch.login()
-    let refused = if login.is_empty() { e.watch.doubted.len() } else { e.watch.logins.lookup(login) ?? 0 }
+    let refused = if login.is_empty() { e.watch.doubted.len() } else { e.watch.led.lookup(login) ?? 0 }
     let asked = e.watch.checked
     if (login.is_empty() && !e.watch.doubtful()) || refused == 0 || refused * 10 < asked * 9 { return .None }
     .Some(Refusal { status: e.watch.missing, refused, asked, login })
@@ -463,12 +463,36 @@ priv fn Engine.check(mut e: Engine) needs { vein.http.Http, vein.console.Console
     e.control()
 }
 
+/// Has the page read that the front page and made-up names are sent to alike, to see whether it is a
+/// login. Once, and only where its name doesn't say so.
+priv fn Engine.look_for_login(mut e: Engine) needs { vein.http.Http, vein.console.Console } {
+    let to = e.watch.front_to.clone()
+    if to.is_empty() || to != e.watch.missing_to || to == e.watch.looked_at || e.watch.is_login(to) { return }
+    let .Some(hop) = e.target.redirect(e.target.base, e.watch.front_at) else { return }
+    let query = vein.text.after(vein.text.before(e.watch.front_at.trim(), "#"), "?")
+    let path = if query.is_empty() || !vein.target.is_path(query) { hop.path } else { "${hop.path}?$query" }
+    if hop.target.origin() != e.target.origin() || e.is_barred(path) { return }
+    e.watch.looked_at = to
+    e.send(Job { path, method: "GET", source: "", depth: 0, hops: 0, control: .Login })
+}
+
 priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    if job.control == .Login {
+        e.watch.asks = r.ok() && r.status == 200 && is_login_page(e.target, vein.fingerprint.Page.from(r, job.path))
+        // Refused like in a block, it may be read later.
+        if !r.ok() || blocky(r.status) { e.watch.looked_at = "" } else { e.keep_ahead(job.path, r) }
+        return
+    }
     e.watch.waiting -= 1
     if r.ok() {
-        let login = e.login_of(job.path, r)
+        let to = e.leads_to(job.path, r)
         if job.control == .Front { e.watch.new_front = r.status } else { e.watch.new_missing = r.status }
-        if job.control == .Front { e.watch.front_login = login } else { e.watch.missing_login = login }
+        if job.control == .Front {
+            e.watch.front_to = to
+            e.watch.front_at = r.header("location")
+        } else {
+            e.watch.missing_to = to
+        }
     }
     let problem = if e.watch.settled { e.watch.problem(job.control, r) } else { "" }
     if !problem.is_empty() {
@@ -488,6 +512,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.reopen()
     }
     if e.watch.wrong.is_empty() && e.outlived(reopened) { e.stale = true }
+    if e.watch.wrong.is_empty() { e.look_for_login() }
     if e.watch.wrong.is_empty() && e.watch.phase == .Normal { return }
     let held = e.watch.held.clone()
     e.watch.held = []
@@ -701,8 +726,8 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         return
     }
     if !job.sure { e.watch.checked += 1 }
-    let login = e.login_of(job.path, r)
-    if !login.is_empty() { e.watch.logins.insert(login.clone(), (e.watch.logins.lookup(login) ?? 0) + 1) }
+    let to = e.leads_to(job.path, r)
+    if !to.is_empty() && (e.watch.led.len() < MAX_PLACES || e.watch.led.contains(to)) { e.watch.led.insert(to.clone(), (e.watch.led.lookup(to) ?? 0) + 1) }
     if job.enter && r.ok() {
         let page = vein.fingerprint.Page.from(r, job.path)
         if r.status == 200 && vein.fingerprint.is_listing(page) { let _ = e.listings.insert(job.path.clone()) }
@@ -880,7 +905,7 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
 /// application that guesses addresses adds it as well, but names itself in `X-Redirect-By`.
 priv fn Engine.doubtful_end(e: Engine, job: Job, r: vein.http.Response) -> str {
     let raw = r.header("location")
-    if r.status < 300 || r.status >= 400 || raw.contains("?") || !e.login_of(job.path, r).is_empty() { return "" }
+    if r.status < 300 || r.status >= 400 || raw.contains("?") || e.wants_login(job.path, r) { return "" }
     let .Some(hop) = e.target.redirect(job.path, raw) else { return "" }
     let to = hop.path.clone()
     if hop.target.origin() != e.target.origin() || to == job.path || to == "/" || to == e.target.base { return "" }
@@ -908,16 +933,20 @@ priv fn Engine.end_of(mut e: Engine, job: Job, r: vein.http.Response) -> Verdict
 /// Takes the answer of a page that redirects lead to. Only a not-found page speaks against it, or what
 /// made-up names get.
 priv fn Engine.ended_at(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
-    let plain = r.ok() && r.status < 400 && e.login_of(job.path, r).is_empty()
+    let plain = r.ok() && r.status < 400 && !e.wants_login(job.path, r)
     if plain { e.judge(job, r) } else { e.conclude(job, r, !is_missing(r.status)) }
+}
+
+/// Keeps an answer for when the scan gets to that path.
+priv fn Engine.keep_ahead(mut e: Engine, path: str, r: vein.http.Response) {
+    if e.seen.contains(e.fold(path)) { return }
+    if e.ahead.len() >= MAX_AHEAD { e.ahead = Map.new() }
+    e.ahead.insert(path.clone(), r.clone())
 }
 
 priv fn Engine.conclude(mut e: Engine, job: Job, r: vein.http.Response, real: bool) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     if real { let _ = e.ended.insert(job.path.clone()) } else { let _ = e.gone.insert(e.hash(job.path)) }
-    if real && r.ok() && !e.seen.contains(e.fold(job.path)) {
-        if e.ahead.len() >= MAX_AHEAD { e.ahead = Map.new() }
-        e.ahead.insert(job.path.clone(), r.clone())
-    }
+    if real && r.ok() { e.keep_ahead(job.path, r) }
     for p in e.parked.remove(job.key) ?? [] { e.judge(p.job, p.reply) }
 }
 
@@ -996,17 +1025,18 @@ priv fn Engine.location(e: Engine, path: str, r: vein.http.Response) -> str {
     if !raw.contains("?") && e.target.resolve(path, raw) is .Some(p) { p } else { raw }
 }
 
-/// Which login an answer asks for: "401", or the page it redirects to if that is named like one.
-/// Empty for anything else.
-priv fn Engine.login_of(e: Engine, path: str, r: vein.http.Response) -> str {
+/// Where an answer sends the user: "401", or the page it redirects to. Empty for anything else.
+priv fn Engine.leads_to(e: Engine, path: str, r: vein.http.Response) -> str {
     if r.status == 401 { return "401" }
     if r.status < 300 || r.status >= 400 { return "" }
     // Java servers put the session behind a semicolon.
     let raw = vein.text.before(vein.text.before(r.header("location"), "?"), ";")
     if raw.len() > 512 { return "" }
-    let to = e.target.resolve(path, raw) ?? raw
-    if ["login", "logon", "signin", "sign-in", "sign_in", "/auth/", "//auth.", "oauth", "/authorize", "/sso/", "//sso.", "/saml"].any({ w => "$to/".lower().contains(w) }) { to } else { "" }
+    e.target.resolve(path, raw) ?? raw
 }
+
+/// Whether an answer asks for a login.
+priv fn Engine.wants_login(e: Engine, path: str, r: vein.http.Response) -> bool { e.watch.is_login(e.leads_to(path, r)) }
 
 priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.console.Console, Sink, std.sys.Fs } {
     let again = e.options.probe.methods.len() > 1 && e.marks.any({ m => m.path == job.path })

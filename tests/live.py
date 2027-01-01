@@ -1031,6 +1031,19 @@ def login_for_everything(vein):
 
 
 @case
+def login_in_another_language(vein):
+    """a page that everything leads to counts as a login for its password field or its name, and is read once"""
+    form = reply('<form><input name="u"><input type="password" name="p"></form>')
+    for to, page, asked, told in [("/willkommen", form, 1, True), ("/%D0%B2%D1%85%D0%BE%D0%B4", reply("single sign-on"), 0, True), ("/de/", reply("<title>Hallo</title>"), 1, False)]:
+        away = reply("", 302, f"Location: {to}")
+        with Site({"/": away, to: page}, missing=away) as site:
+            got = vein.run("-u", site.url, *vein.plain(misses(200)))
+            same(f"redirects its front page and 200 of 200 requests to {to}, which looks like a login" in got.err, told, "told about a login")
+            # Once more at the start, when vein follows the front page to find its target.
+            same([(r.method, r.body) for r in site.asked(to)], [("GET", b"")] * (1 + asked), "requests for the page")
+
+
+@case
 def targets_in_parallel(vein):
     """two hosts are scanned at the same time, and keep their findings apart"""
     met = threading.Barrier(2)

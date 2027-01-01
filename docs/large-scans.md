@@ -78,4 +78,6 @@ If a target refuses nearly everything to the end, vein says so, because an empty
 
 A target that answers nearly everything with 401, or redirects it all to one login page, is named at the end as well. It counts as finished, and no progress is saved for it. Scan it again with a login: `-H "Authorization: ..."` or `-H "Cookie: ..."`, and `-vc` so that nobody on the way can read it.
 
+vein knows a login page by a name like `/login`, `/anmelden` or `/connexion`. When the front page and made-up names lead to one page with another name, vein reads it once. It counts as a login when it has a password field and links to ten pages at most, since a front page with a small login of its own links to more.
+
 A block that answers with the target's usual not-found status can't be told apart.
