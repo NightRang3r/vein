@@ -9,7 +9,7 @@ priv fn string_end(data: [u8], from: u64) -> u64 {
     std.num.min(i, data.len())
 }
 
-priv fn unescape(data: [u8]) -> str {
+priv fn unescape(data: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(data.len())
     let i: u64 = 0
     while i < data.len() {
@@ -39,53 +39,121 @@ priv fn unescape(data: [u8]) -> str {
             out.push_byte(kind)
         }
     }
-    std.text.from_utf8_lossy(out.view_of())
+    out
 }
 
 /// Packages the site didn't write. Old webpack shortens `node_modules` to `~`.
 priv fn third_party(source: str) -> bool { source.contains("node_modules/") || source.contains("/~/") }
 
-/// The paths that the original code in a source map quotes, or nothing when the text isn't one.
-/// Real maps are often larger than the read limit, and a JSON parser refuses those, so this takes
-/// strings as they come and uses whatever arrived.
-pub fn mapped_paths(t: vein.target.Target, body: str) -> Vec<str> {
-    if !body.trim_start_view().starts_with("{") || !body.contains("\"sourcesContent\"") { return [] }
-    let data = std.bytes.of_str(body)
-    let sources: Vec<str> = []
-    let code: Vec<str> = []
+/// Original files looked at in one map. Large applications have a few thousand.
+const MAX_SOURCES: u64 = 100_000
+
+/// Where the site's own code stands in a source map. Positions, as the text can be many megabytes.
+priv struct Layout {
+    code: Vec<(u64, u64)> = []
+    is_map: bool = false
+    /// Whether nothing of use can follow. Bundlers often put `mappings`, which is most of the file,
+    /// before the code.
+    complete: bool = false
+}
+
+/// A map inside the text: the whole of it, or one of its `sections`.
+priv struct Piece {
+    foreign: Vec<bool> = []
+    texts: Vec<(u64, u64)> = []
+    named: bool = false
+    filled: bool = false
+}
+
+priv fn Layout.take(mut l: Layout, p: Piece) {
+    for n in 0..p.texts.len() {
+        if (n < p.foreign.len() && p.foreign[n]) || l.code.len() >= MAX_SOURCES { continue }
+        l.code.push(p.texts[n])
+    }
+}
+
+/// Finds the code without a JSON parser, which refuses a file that was cut. This takes strings as
+/// they come and uses whatever arrived.
+priv fn layout(data: [u8]) -> Layout {
+    let out = Layout {}
+    let piece = Piece {}
     let key = ""
+    // The key within one of the `sections`, and the depth of the map being read.
+    let inner = ""
+    let level: u64 = 1
     let depth: u64 = 0
     let i: u64 = 0
     while i < data.len() {
         let b = data[i]
         i += 1
-        if b == '{' || b == '[' { depth += 1 }
+        if b == '{' || b == '[' {
+            depth += 1
+            if level == 1 && depth == 4 && key == "sections" && inner == "map" {
+                level = 4
+                key = ""
+            }
+        }
         if b == '}' || b == ']' {
-            if depth <= 1 { break }
+            if depth <= 1 {
+                out.complete = true
+                break
+            }
             depth -= 1
+            if depth < level {
+                out.take(piece)
+                piece = Piece {}
+                level = 1
+                key = "sections"
+                inner = ""
+            } else if depth == level {
+                if key == "sources" { piece.named = true }
+                if key == "sourcesContent" { piece.filled = true }
+                if level == 1 && (key == "sections" || piece.named && piece.filled) {
+                    out.complete = true
+                    break
+                }
+            }
         }
         // A missing text is `null`, and still counts for the order.
-        if b == 'n' && depth == 2 && key == "sourcesContent" { code.push("") }
+        if b == 'n' && depth == level + 1 && key == "sourcesContent" && piece.texts.len() < MAX_SOURCES { piece.texts.push((i, i)) }
         if b != '"' { continue }
         let from = i
         let end = string_end(data, from)
         i = end + 1
-        if depth == 1 {
-            let next = body.skip_bytes(std.num.min(i, body.len()), { c => std.text.is_ascii_space(c) })
-            if next < data.len() && data[next] == ':' { key = if end - from <= 20 { unescape(data[from..end]) } else { "" } }
-        } else if depth == 2 && key == "sources" {
-            sources.push(unescape(data[from..end]))
-        } else if depth == 2 && key == "sourcesContent" {
-            code.push(unescape(data[from..end]))
+        let section = level == 1 && depth == 3 && key == "sections"
+        if depth == level || section {
+            let next = i
+            while next < data.len() && std.text.is_ascii_space(data[next]) { next += 1 }
+            if next < data.len() && data[next] == ':' {
+                let name = if end - from <= 20 { std.text.from_utf8_lossy(data[from..end]) } else { "" }
+                if section { inner = name } else { key = name }
+                if key == "sourcesContent" { out.is_map = true }
+            } else if key == "mappings" {
+                out.is_map = true
+            }
+        } else if depth == level + 1 && key == "sources" && piece.foreign.len() < MAX_SOURCES {
+            piece.foreign.push(third_party(std.text.from_utf8_lossy(unescape(data[from..end]).view_of())))
+        } else if depth == level + 1 && key == "sourcesContent" && piece.texts.len() < MAX_SOURCES {
+            piece.texts.push((from, end))
         }
     }
-    // Read as one text, because the file that sets the API's base folder is rarely the one with the
+    out.take(piece)
+    out
+}
+
+/// The paths that the original code in a source map quotes, or nothing when the text isn't one.
+pub fn mapped_paths(t: vein.target.Target, body: str) -> Vec<str> {
+    if !body.trim_start_view().starts_with("{") || !body.contains("\"sourcesContent\"") { return [] }
+    // Read together, because the file that sets the API's base folder is rarely the one with the
     // routes.
-    let own = ""
-    for n in 0..code.len() {
-        if n < sources.len() && third_party(sources[n]) { continue }
-        own.push(code[n])
-        own.push("\n")
-    }
-    script_paths(t, own)
+    let own = Miner {}
+    for (from, to) in layout(body).code { own.read(t, unescape(body[from..to]).view_of()) }
+    own.all()
+}
+
+/// Whether a text is a source map that ends before all of the code.
+pub fn is_cut_map(body: str) -> bool {
+    if !body.trim_start_view().starts_with("{") { return false }
+    let l = layout(body)
+    l.is_map && !l.complete
 }

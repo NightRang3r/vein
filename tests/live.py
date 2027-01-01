@@ -425,6 +425,44 @@ def body_above_limit(vein):
         check(2048 <= got.row("/endless")["content_length"] < size, "a body without a length was not cut")
 
 
+def webpack_map(code, size):
+    """A source map as webpack writes it: most of the file comes before the code."""
+    return json.dumps({"version": 3, "file": "app.js", "mappings": "AAAA,SAASA;" * (size // 11), "sources": ["webpack:///./node_modules/x/i.js", "webpack:///./src/api.js"],
+                       "sourcesContent": ["get('/noise')", code], "names": [], "sourceRoot": ""})
+
+
+@case
+def large_source_map(vein):
+    """a source map above -rsr is read again in full, just once and without a second row"""
+    body = webpack_map("const c = make({ baseURL: '/api/v9' }); c.get('/orders')", 5_000_000).encode()
+    small = webpack_map("get('/small')", 1000)
+    there = {**planted("api/v9/orders", "small", "noise"), "/small.js.map": reply(small, kind="application/json")}
+    # As plain bytes, packed, and as a server that doesn't know the type sends it.
+    plain, packed = reply(body, kind="application/json"), reply(gzip.compress(body, 1), 200, "Content-Encoding: gzip", kind="application/octet-stream")
+    for answer, flags, times, finds in [(plain, [], 2, True), (packed, [], 2, True), (plain, ["-rsr", 20_000_000], 1, True), (plain, ["-na"], 1, False)]:
+        with Site({**there, "/app.js.map": answer}) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", *flags, *vein.words(["app.js.map", "small.js.map", *misses(60)]))
+            same(got.paths, {"/app.js.map", "/small.js.map", *(["/api/v9/orders", "/small"] if finds else [])}, "findings")
+            same((len(site.asked("/app.js.map")), len(site.asked("/small.js.map"))), (times, 1), "requests for the maps")
+            if finds:
+                same(got.row("/api/v9/orders")["source"], "sourcemap", "source")
+            if answer is plain:
+                same(got.row("/app.js.map")["content_length"], len(body), "length")
+
+
+@case
+def large_source_map_cut_short(vein):
+    """a second look that breaks off or is refused loses only itself"""
+    body = webpack_map("get('/orders')", 3_000_000)
+    for second in (reply("no", 403), reply("no", 503), None, reply(body[:2_000_000], 200, "Connection: close", length=len(body))):
+        answers = itertools.chain([reply(body, kind="application/json")], itertools.repeat(second))
+        with Site({**planted("before", "after", "orders"), "/app.js.map": lambda r: next(answers)}) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words(["before", "app.js.map", *misses(100), "after"]))
+            same(got.paths, {"/before", "/after", "/app.js.map"}, "findings")
+            # Without any answer, libcurl tries the other open connections first.
+            check(2 <= len(site.asked("/app.js.map")) <= (3 if second else 20), f"{len(site.asked('/app.js.map'))} requests for the map")
+
+
 @case
 def wrong_lengths(vein):
     """a wrong Content-Length spoils only its own request, which is tried again"""

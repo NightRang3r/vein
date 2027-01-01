@@ -725,7 +725,7 @@ test "source maps and links don't use up each other's limit" {
             let e = engine(o.clone())?
             e.add(list(words.to_vec()))
             e.run()
-            assert e.linked == MAX_LINKED && e.mapped == MAX_MAPPED
+            assert e.linked == MAX_LINKED && e.mapped.len() == MAX_MAPPED
             assert e.seen.contains("/route999") && !e.seen.contains("/route1000") && e.seen.contains("/l499") && !e.seen.contains("/l500")
         }
     }
@@ -740,6 +740,69 @@ test "endpoints of a yaml description are tried, whatever type it has" {
             e.add(list([name.clone()]))
             e.run()
             assert e.findings.any({ f => f.path == "/api/pets/1" && f.source == "openapi" }) == read
+        }
+    }
+}
+
+/// A map as webpack writes it, with the code behind everything else.
+priv fn webpack(code: str) -> str { "{\"version\":3,\"file\":\"a.js\",\"mappings\":\"${"AAAA;".repeat(400)}\",\"sources\":[\"webpack:///./src/a.js\"],\"sourcesContent\":[\"$code\"],\"names\":[]}" }
+
+priv fn mapped_site(maps: Vec<str>, limit: u64) -> vein.http.Site {
+    let site = vein.http.Site { max_body: limit }.with("/api/v1/users", json(200, "[1]"))
+    for i in 0..maps.len() { site = site.with("/m$i.js.map", typed("application/json", maps[i])) }
+    site
+}
+
+test "a source map that was cut before its code is read again, once and unreported" {
+    let map = webpack("get('/api/v1/users')")
+    // Cut behind the code, or something else altogether.
+    let early = "{\"version\":3,\"sources\":[\"a.js\"],\"sourcesContent\":[\"1\"],\"mappings\":\"${"AAAA;".repeat(400)}\"}"
+    let object = "{\"version\":3,\"mappings\":{\"x\":\"${"y".repeat(2000)}\"}}"
+    for (body, adaptive, extra, finds) in [(map.clone(), true, 1u64, true), (map, false, 0, false), (webpack("1"), true, 1, false), (early, true, 0, false), (object, true, 0, false), ("x".repeat(2000), true, 0, false)] {
+        let usual: u64 = 0
+        for limit in [0u64, 1000] {
+            provide { vein.http.Http.Fake(mapped_site([body.clone()], limit)), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                let o = options()?
+                o.adaptive = adaptive
+                let e = engine(o)?
+                e.add(list(["m0.js.map"]))
+                e.run()
+                assert found(e) == if finds { ["/api/v1/users", "/m0.js.map"] } else { ["/m0.js.map"] }
+                if limit > 0 { assert vein.http.Http.stats().requests == usual + extra }
+                usual = vein.http.Http.stats().requests
+            }
+        }
+    }
+}
+
+test "only some of many cut source maps are read again" {
+    let maps = [webpack("${"1".repeat(i * 9)}") for i in 0u64..9]
+    let usual: u64 = 0
+    for limit in [0u64, 1000] {
+        provide { vein.http.Http.Fake(mapped_site(maps, limit)), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let e = engine(options()?)?
+            e.add(list(["m$i.js.map" for i in 0u64..9]))
+            e.run()
+            assert e.findings.len() == 9 && !e.rereading
+            if limit > 0 { assert vein.http.Http.stats().requests == usual + MAX_REREAD }
+            usual = vein.http.Http.stats().requests
+        }
+    }
+}
+
+test "a block that swallows the second look at a source map is waited out" {
+    for block in [html(403, "denied"), vein.http.Response { error: "Timeout was reached" }] {
+        for from in 4u64..12 {
+            let site = vein.http.Site { max_body: 1000, block_from: from, block_to: from + 33, block: block.clone() }.with("/m.js.map", typed("application/json", webpack("get('/api/v1/users')"))).with("/api/v1/users", json(200, "[1]"))
+            provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                let o = options()?
+                o.window = 1
+                let e = engine(o)?
+                e.add(list(["m.js.map"]))
+                e.add(list(["p$i" for i in 0u64..200]))
+                e.run()
+                assert found(e) == ["/api/v1/users", "/m.js.map"]
+            }
         }
     }
 }

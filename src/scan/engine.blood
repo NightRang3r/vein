@@ -6,6 +6,9 @@ const REPEAT_LIMIT: u64 = 12
 const MAX_LINKED: u64 = 500
 /// Paths taken from source maps. Apart from the links, since one map can name hundreds.
 const MAX_MAPPED: u64 = 1000
+/// Source maps that are read again because they were cut, and how much of each.
+const MAX_REREAD: u64 = 5
+const REREAD_SIZE: u64 = 16_777_216
 const MAX_HOPS: u64 = 2
 const MAX_MUTATED: u64 = 200
 /// Files and directories read out of directory listings.
@@ -60,6 +63,8 @@ struct Job {
     again: bool = false
     /// Times a made-up name was asked for again.
     tries: u64 = 0
+    /// Asked for only to read more of a source map that was already dealt with.
+    reread: bool = false
 }
 
 /// A finding's path and shape, for spotting routes that match by prefix.
@@ -89,7 +94,11 @@ pub struct Engine {
     priv accepted: Vec<Seen>
     priv errors: u64
     priv linked: u64
-    priv mapped: u64
+    priv mapped: Set<str>
+    /// Source maps to read again, one at a time for their size, and how many there were.
+    priv cut_maps: std.VecDeque<Job>
+    priv rereading: bool
+    priv reread: u64
     priv mutated: u64
     priv throttled: bool
     priv watch: Watch
@@ -118,7 +127,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         findings: [], progress: Progress {}, stopped: "", sources: [],
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
-        errors: 0, linked: 0, mapped: 0, mutated: 0, throttled: false,
+        errors: 0, linked: 0, mapped: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
@@ -224,7 +233,7 @@ priv fn Engine.send(mut e: Engine, move job: Job) needs { vein.http.Http, vein.c
     let body = probe.body_for(method)
     vein.console.debug("$method $url")
     let headers: Vec<str> = if body.is_empty() || probe.body_type.is_empty() { [] } else { ["Content-Type: ${probe.body_type}"] }
-    vein.http.Http.submit(vein.http.Request { url, method, headers, body, tag: e.next_tag })
+    vein.http.Http.submit(vein.http.Request { url, method, headers, body, tag: e.next_tag, max_body: if job.reread { REREAD_SIZE } else { 0 } })
     e.flight.insert(e.next_tag, job)
     e.next_tag += 1
 }
@@ -260,6 +269,11 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
     while e.watch.phase == .Normal && vein.http.Http.pending() < e.options.window {
         if e.redo.pop_front() is .Some(again) {
             e.send(move again)
+            continue
+        }
+        if !e.rereading && e.cut_maps.pop_front() is .Some(map) {
+            e.rereading = true
+            e.send(move map)
             continue
         }
         let .Some(job) = e.next() else { break }
@@ -314,6 +328,7 @@ priv fn Engine.wind_down(mut e: Engine) needs { vein.http.Http } {
     e.open.append_cloned(left)
     e.redo.clear()
     e.more.clear()
+    e.cut_maps.clear()
     e.flight = Map.new()
     e.parked = Map.new()
     e.refused = []
@@ -419,6 +434,17 @@ priv fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
 
 priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     let .Some(job) = e.flight.remove(r.tag) else { return }
+    if job.reread {
+        // Also uses what arrived before the time ran out.
+        if r.status >= 200 && r.status < 300 {
+            e.rereading = false
+            e.read_map(job, r.body)
+        } else {
+            // A block may have swallowed it. Held without its body, and without counting for one.
+            e.watch.held.push(Held { tag: r.tag, job, reply: vein.http.Response { status: r.status, error: r.error.clone() } })
+        }
+        return
+    }
     if r.ok() {
         e.errors = 0
         e.watch.answered = true
@@ -446,6 +472,10 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     // Refused for coming too fast, which says nothing about the path.
     if r.status == 429 && !job.again && !e.options.rules.candidate(429, job.method) {
         e.redo.push_back(Job { again: true, ..job.clone() })
+        return
+    }
+    if job.reread {
+        e.rereading = false
         return
     }
     if !job.key.is_empty() {
@@ -665,6 +695,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     if e.options.adaptive {
         e.learn(job, page, f.content_type)
         if index { e.read_index(job, page) } else { e.follow(job, page, f) }
+        if r.truncated && !again { e.reread_later(job, r) }
         if !index && f.status == 200 && f.content_type.contains("html") { e.gather(page) }
     }
     // Another method already led on from here.
@@ -757,7 +788,6 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
     if job.hops >= MAX_HOPS { return }
     let paths: Vec<str> = []
     let described: Vec<str> = []
-    let mapped: Vec<str> = []
     if f.location.starts_with("/") { paths.push(f.location.clone()) }
     if page.status < 300 {
         for p in vein.fingerprint.html_links(e.target, page) { paths.push(p.clone()) }
@@ -770,14 +800,7 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
             }
             if !described.is_empty() { vein.console.info("${job.path} describes ${described.len()} new paths") }
         }
-        if !f.content_type.contains("html") {
-            for p in vein.fingerprint.mapped_paths(e.target, page.body) {
-                if vein.fingerprint.is_asset(p) || e.seen.contains(e.fold(p)) || e.mapped >= MAX_MAPPED { continue }
-                mapped.push(p.clone())
-                e.mapped += 1
-            }
-            if !mapped.is_empty() { vein.console.info("The source map ${vein.console.printable(job.path, 100)} names ${mapped.len()} new paths") }
-        }
+        if !f.content_type.contains("html") { e.read_map(job, page.body) }
     }
     let words: Vec<str> = []
     for p in paths {
@@ -785,9 +808,28 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
         vein.text.push_unique(mut words, p)
         e.linked += 1
     }
-    e.jump(Batch { dir: "/", name: "sourcemap", words: mapped, absolute: true, depth: job.depth, hops: job.hops + 1 })
     e.jump(Batch { dir: "/", name: "openapi", words: described, absolute: true, depth: job.depth, hops: job.hops + 1 })
     e.jump(Batch { dir: "/", name: "linked", words, absolute: true, depth: job.depth, hops: job.hops + 1 })
+}
+
+/// Queues the routes in a source map's code.
+priv fn Engine.read_map(mut e: Engine, job: Job, body: str) needs { vein.console.Console } {
+    let words: Vec<str> = []
+    for p in vein.fingerprint.mapped_paths(e.target, body) {
+        if vein.fingerprint.is_asset(p) || e.seen.contains(e.fold(p)) || e.mapped.len() >= MAX_MAPPED { continue }
+        if e.mapped.insert(e.fold(p)) { words.push(p.clone()) }
+    }
+    if words.is_empty() { return }
+    vein.console.info("The source map ${vein.console.printable(job.path, 100)} names ${words.len()} new paths")
+    e.jump(Batch { dir: "/", name: "sourcemap", words, absolute: true, depth: job.depth, hops: job.hops + 1 })
+}
+
+/// Has a source map read again that was cut before the end of its code.
+priv fn Engine.reread_later(mut e: Engine, job: Job, r: vein.http.Response) {
+    let useful = job.hops < MAX_HOPS && e.reread < MAX_REREAD && e.mapped.len() < MAX_MAPPED && r.body.len() < REREAD_SIZE
+    if !useful || r.status >= 300 || r.content_type().contains("html") || !vein.fingerprint.is_cut_map(r.body) { return }
+    e.reread += 1
+    e.cut_maps.push_back(Job { reread: true, enter: false, ..job.clone() })
 }
 
 /// Queues copies people leave next to a file or directory that exists.

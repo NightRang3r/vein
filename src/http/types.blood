@@ -18,6 +18,8 @@ pub struct Request {
     /// Keep the undecoded body in `Response.raw`.
     pub want_raw: bool = false
     pub timeout_ms: u64 = 0
+    /// Bytes to read of this body, where that is more than the usual limit.
+    pub max_body: u64 = 0
     pub attempt: u64 = 0
 }
 

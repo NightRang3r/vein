@@ -84,6 +84,41 @@ test "texts that only look like source maps are harmless" {
     assert mapped_paths(t, "{\"sources\":[\"a.js\"],\"sourcesContent\":[\"$many\"]}").len() == MAX_LINKS
 }
 
+test "source maps made of sections" {
+    let t = vein.target.parse("https://a.com")?
+    let one = "{\"offset\":{\"line\":0,\"column\":0},\"map\":{\"version\":3,\"mappings\":\"AAAA\",\"sourcesContent\":[\"get('/lib')\",\"b='/api'\"],\"sources\":[\"node_modules/x.js\",\"a.js\"]}}"
+    let two = "{\"map\":{\"sources\":[\"b.js\"],\"sourcesContent\":[null,\"get('/users')\"]},\"offset\":{\"line\":9,\"column\":0}}"
+    let map = "{\"version\":3,\"file\":\"x\",\"sections\":[$one, $two],\"names\":[]}"
+    assert mapped_paths(t, map) == ["/api", "/users", "/api/users"]
+    assert is_cut_map(vein.text.before(map, ",\"b='/api'")) && is_cut_map(vein.text.before(map, "}],")) && !is_cut_map(vein.text.before(map, ",\"names\":[]}")) && !is_cut_map(map)
+    for end in 0..map.len() {
+        let cut = vein.text.slice(map, 0, end)
+        let _ = (mapped_paths(t, cut), is_cut_map(cut))
+    }
+}
+
+test "source maps that end before their code are told from others" {
+    let map = "{\"version\":3,\"mappings\":\"AA\u{e9}AA\",\"sources\":[\"a.js\"],\"sourcesContent\":[\"'/xy'\"],\"names\":[\"b\"]}"
+    let from = map.find("AA") ?? 0
+    let to = map.find(",\"names") ?? 0
+    for end in 0..map.len() { if map.is_char_boundary(end) { assert is_cut_map(vein.text.slice(map, 0, end)) == (end >= from && end < to) } }
+    for text in ["", "{", "{}", "[\"mappings\",\"a", "{\"mappings\":{\"a\":\"b", "{\"a\":\"mappings\",\"b\":\"", "{\"sections\":[\"map\",{\"a\":\"", "{\"version\":3,\"sources\":[\"", "<p>\"mappings\":\""] { assert !is_cut_map(text) }
+}
+
+test "hostile source maps take no time" {
+    let t = vein.target.parse("https://a.com")?
+    let head = "{\"mappings\":\"\",\"sources\":["
+    for part in ["\"\",", "[", "{\"map\":{", "]", "\"a\" ", "\"\\", "n"] {
+        for start in ["$head", "$head],\"sourcesContent\":[", "{\"sections\":[{\"map\":{\"sourcesContent\":[", "{\"sourcesContent\":[],"] {
+            let text = "$start${part.repeat(300_000)}"
+            let _ = is_cut_map(text)
+            assert mapped_paths(t, text).is_empty()
+        }
+    }
+    let sections = "{\"map\":{\"sourcesContent\":[\"'/xy'\"]}},".repeat(150_000)
+    assert mapped_paths(t, "{\"sections\":[$sections") == ["/xy"]
+}
+
 test "robots and sitemap" {
     let t = vein.target.parse("https://a.com")?
     assert robots_paths(t, "User-agent: *\nDisallow: /admin/ # x\nDisallow: /search*q\nDisallow: /tmp/*.php$\nDisallow: /\n") == ["/admin/", "/tmp/"]

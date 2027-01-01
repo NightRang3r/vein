@@ -20,6 +20,8 @@ pub const EXCLUDED: str = "excluded by -exclude-path"
 
 const API_MAX_BODY: u64 = 1_048_576
 const MAX_THROTTLE_RETRIES: u64 = 4
+/// How many times the usual timeout a request gets that reads more than usual.
+const LARGE_PATIENCE: u64 = 4
 
 const OPT_WRITEDATA: u32 = 10001
 const OPT_URL: u32 = 10002
@@ -63,6 +65,8 @@ const CURLE_SSL_CACERT_BADFILE: u64 = 77
 priv struct Slot {
     easy: u64
     sink: u64
+    /// A sink for just this request, when it reads more than usual. Otherwise 0.
+    large: u64 = 0
     headers: u64 = 0
     active: bool = false
     req: Request = Request { url: "" }
@@ -107,8 +111,13 @@ priv fn start(config: Config) -> Mutex<State> needs { Curl, Mem } {
     Mutex.new(move state)
 }
 
+priv fn free_large(mut slot: Slot) needs { Mem } {
+    if slot.large != 0 { Mem.free(slot.large) }
+    slot.large = 0
+}
+
 /// Drops whatever is queued or in flight.
-priv fn abandon(mut s: State) needs { Curl } {
+priv fn abandon(mut s: State) needs { Curl, Mem } {
     s.queue.clear()
     s.refused.clear()
     for i in 0..s.slots.len() {
@@ -117,6 +126,7 @@ priv fn abandon(mut s: State) needs { Curl } {
         if s.slots[i].headers != 0 { Curl.slist_free(s.slots[i].headers) }
         s.slots[i].headers = 0
         s.slots[i].active = false
+        free_large(mut s.slots[i])
     }
     s.active = 0
 }
@@ -139,8 +149,19 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
     let h = s.slots[at].easy
     let sink = s.slots[at].sink
     let target = req.lane == .Target
+    let room = (if target { s.config.max_body } else { std.num.max(s.config.max_body, API_MAX_BODY) }) + 65_536
+    let patience: u64 = 1
+    if req.max_body + 65_536 > room {
+        let large = Mem.calloc(1, req.max_body + 65_536 + SINK_HEAD)
+        if large != 0 {
+            s.slots[at].large = large
+            sink = large
+            room = req.max_body + 65_536
+            patience = LARGE_PATIENCE
+        }
+    }
     poke(sink, 0)
-    poke(sink + 8, (if target { s.config.max_body } else { std.num.max(s.config.max_body, API_MAX_BODY) }) + 65_536)
+    poke(sink + 8, room)
     Curl.easy_reset(h)
     setopt_str(h, OPT_URL, req.url)
     setopt(h, OPT_NOSIGNAL, 1)
@@ -150,7 +171,7 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
     setopt(h, OPT_WRITEDATA, sink)
     setopt_str(h, OPT_ACCEPT_ENCODING, "")
     let timeout = if req.timeout_ms > 0 { req.timeout_ms } else { s.config.timeout_ms }
-    setopt(h, OPT_TIMEOUT_MS, timeout)
+    setopt(h, OPT_TIMEOUT_MS, timeout * patience)
     setopt(h, OPT_CONNECTTIMEOUT_MS, timeout)
     let lines = req.headers.clone()
     if target {
@@ -254,9 +275,10 @@ priv fn failure(code: u64, lane: Lane) -> str needs { Curl, Mem } {
 
 priv fn finish(mut s: State, at: u64, code: u64) -> Response needs { Curl, Mem } {
     let h = s.slots[at].easy
-    let sink = s.slots[at].sink
+    let sink = if s.slots[at].large != 0 { s.slots[at].large } else { s.slots[at].sink }
     let used = peek(sink)
     let raw = read_bytes(sink + SINK_HEAD, used)
+    free_large(mut s.slots[at])
     let head_len = std.num.min(getinfo(h, INFO_HEADER_SIZE, s.scratch), used)
     let truncated = code == CURLE_WRITE_ERROR
     let failed = code != 0 && !truncated

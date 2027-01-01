@@ -18,6 +18,8 @@ pub struct Site {
     pub block_from: u64 = 0
     pub block_to: u64 = 0
     pub block: Response = Response { status: 403, body: "blocked" }
+    /// Where bodies are cut, unless the request wants more. 0 for never.
+    pub max_body: u64 = 0
 }
 
 pub fn Site.page(move s: Site, path: str, status: u64, body: str) -> Site {
@@ -50,8 +52,11 @@ priv fn Site.answer(s: Site, req: Request) -> Response {
     if hit.status == s.fallback.status && hit.body == s.fallback.body {
         for r in s.starts { if path.starts_with(r.path) { hit = r.reply.clone() } }
     }
-    let body = hit.body.replace("{path}", path)
-    Response { tag: req.tag, url: req.url.clone(), method: req.method.clone(), length: body.len(), raw: if req.want_raw { std.bytes.of_str(body) } else { [] }, body, ..hit }
+    let whole = hit.body.replace("{path}", path)
+    let limit = std.num.max(s.max_body, req.max_body)
+    let truncated = s.max_body > 0 && whole.len() > limit
+    let body = if truncated { vein.text.slice(whole, 0, whole.floor_char_boundary(limit)) } else { whole.clone() }
+    Response { tag: req.tag, url: req.url.clone(), method: req.method.clone(), length: whole.len(), raw: if req.want_raw { std.bytes.of_str(body) } else { [] }, body, truncated: truncated || hit.truncated, ..hit }
 }
 
 priv fn next(site: Site, queue: Mutex<Vec<Request>>, sent: Atomic<u64>) -> Option<Response> {
