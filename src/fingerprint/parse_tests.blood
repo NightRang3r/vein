@@ -217,6 +217,37 @@ test "api descriptions in yaml list their paths" {
     assert described_paths(t, "/openapi.yaml", " {\"openapi\":\"3.0\",\"paths\":{\"/x\":{}}}") == ["/x"]
 }
 
+test "api descriptions in yaml with braces list their paths" {
+    let t = vein.target.parse("https://a.com")?
+    let all = ["/v1/users", "/v1/pets/1", "/v1/last"]
+    let line = "openapi: 3.0.0\ninfo: {title: 'a, {b', version: 1}\nservers: [{url: /v1}, {url: /v2}] # two\npaths: {/users: {get: {/no: x}}, \"/pets/{id}\": {get: {}}, '/last': {}}\ntags: [{name: /no}]\n"
+    let spread = "openapi: 3.0.0\nservers: [\n  # {url: /no}\n  {description: \"]} \\\" /no\",\n   url: https://b.com:80/v1}, {url: /v2},\n]\npaths: {\n  /users: {\n    get: {} # }}\n  },\n  \"\\/pets\\/{id}\":{\"get\":{}},\n  /last:\n    {get: {responses: {200: {description: it's #1}}}}\n}\n"
+    let mixed = "openapi: 3.0.0\nservers:\n  - {url: /v1,\n     description: x}\n  - {url: /v2}\npaths:\n  /users: {get: {}}\n  /pets/{id}: {\n    get: {/no: {}}\n  }\n  \"/last\":\n    get: {}\ncomponents: {/no: {}}\n"
+    let below = "servers:\n  [{url: /v1}]\npaths:\n  {/users: {}, \"/pets/{id}\": {}, /last: {}}\nopenapi: 3.0.0"
+    let whole = "{openapi: 3.0.0, info: {title: x, version: 1}, servers: [{url: /v1}], x: [{paths: {/no: {}}}], paths: {/users: {},\n \"/pets/{id}\": {}, /last: {}}}"
+    for text in [line.clone(), spread.clone(), mixed, below, whole, "---\n$whole", line.replace("\n", "\r\n"), spread.replace("\n", "\r\n")] {
+        assert described_paths(t, "/openapi.yaml", text) == all
+        for end in 0..text.len() { for p in described_paths(t, "/openapi.yaml", vein.text.slice(text, 0, end)) { assert !p.contains("no") } }
+    }
+    assert described_paths(t, "/openapi.yaml", vein.text.before(line, "'/last'")) == ["/v1/users", "/v1/pets/1"]
+    assert described_paths(t, "/a.yaml", "{swagger: '2.0', basePath: /v2, paths: {/x: {}}}") == ["/v2/x"]
+    assert described_paths(t, "/a.yaml", "openapi: 3\nservers: [{description: none}, {url: /v2}]\npaths: {}\n").is_empty()
+    assert described_paths(t, "/a.yaml", "openapi: 3\nservers: [{description: none}, {url: /v2}]\npaths: {/x: {}}\n") == ["/x"]
+}
+
+test "hostile braces in yaml take no time" {
+    let t = vein.target.parse("https://a.com")?
+    for head in ["openapi: 3\npaths: {", "openapi: 3\nservers: [", "openapi: 3\nservers:\n  - {", "{openapi: 3, paths: {", "openapi: 3\npaths:\n  {"] {
+        for part in ["{", "[", "}", "]", ",", ":", "\"", "'", "\"\\", "#", " #", "a", "a: ", "? ", "/a:\n", "{}", "\u{e9}", "\u{e9}\"\\", "\n{", "\npaths: {"] {
+            let text = "$head${part.repeat(100_000)}"
+            assert described_paths(t, "/a.yaml", text).len() <= 1
+        }
+    }
+    for text in ["openapi: 3\npaths: }", "openapi: 3\npaths:\n\u{a0}{/x", "openapi: 3\npaths:\n  \t{/x: {}}", "openapi: 3\nservers: {url: /v1}\npaths:\n  - {", "{openapi:", "{swagger:}}}]]", "openapi: 3\npaths: [\"\u{e9}\\\u{e9}", "openapi: 3\npaths: {\u{e9}: \u{130}}"] { let _ = described_paths(t, "/a.yaml", text) }
+    let many = std.text.join(["/p$i: {}" for i in 0u64..3000], ", ")
+    assert described_paths(t, "/a.yaml", "openapi: 3\npaths: {$many}").len() == MAX_DESCRIBED
+}
+
 test "hostile yaml stays cheap and harmless" {
     let t = vein.target.parse("https://a.com")?
     for text in ["", "paths:\n  /x:\n", "openapi: 3\npaths:", "openapi: 3\npaths:\n  \"/x", "openapi: 3\npaths:\n  ? ", "openapi: 3\nservers:\n  - \n  -\n- \npaths:\n  : \n  '':\n  //b.com/x:\n  /\u{e9}|:\n", "openapi: 3\npaths:\n/x:\n", "\u{e9}: \u{130}\n \u{e9}"] { assert described_paths(t, "/a.yaml", text).is_empty() || text.contains("//b.com") }

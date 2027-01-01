@@ -62,22 +62,105 @@ priv fn entry(line: str) -> Option<(str, str)> {
     if line.ends_with(":") { .Some((vein.text.slice(line, 0, line.len() - 1), "")) } else { .None }
 }
 
+/// What a YAML description says, as far as it was read.
+struct Outline {
+    described: bool = false
+    named: str = ""
+    server: str = ""
+    keys: Vec<str> = []
+    seen: Set<str> = Set.new()
+}
+
+/// Generators that sort the keys put `swagger` last, where a cut file doesn't have it.
+fn Outline.top(mut o: Outline, key: str) { if key == "openapi" || key == "swagger" || key == "info" { o.described = true } }
+
+fn Outline.path(mut o: Outline, key: str) {
+    if key.starts_with("/") && key.len() <= 512 && o.keys.len() < MAX_DESCRIBED && o.seen.insert(key.clone()) { o.keys.push(key.clone()) }
+}
+
+priv fn is_mark(b: u8) -> bool { b == '{' || b == '[' || b == '}' || b == ']' || b == ',' }
+
+/// Whether the byte after a colon makes it the end of a key, unlike in `http://a:80`.
+priv fn ends_key(body: str, colon: u64) -> bool { colon + 1 >= body.len() || std.text.is_ascii_space(body.byte(colon + 1)) || is_mark(body.byte(colon + 1)) }
+
+/// Reads what the brace or bracket at `from` opens, and answers where it ends. `section` is the
+/// top-level key around it, and `above` how many levels up the file starts. Levels are only counted,
+/// so it doesn't matter how deep they go or whether brackets match.
+fn Outline.flow(mut o: Outline, body: str, from: u64, section: str, above: u64) -> u64 {
+    let top = section.clone()
+    let depth = above
+    // The last word, and the key before it.
+    let word = ""
+    let key = ""
+    let quoted = false
+    let servers: u64 = 0
+    let i = from
+    while i < body.len() {
+        let b = body.byte(i)
+        if is_mark(b) {
+            let opens = b == '{' || b == '['
+            if !opens && depth == 3 && top == "servers" && servers == 0 && key == "url" { o.server = word.clone() }
+            if !opens && depth == 1 && key == "basePath" { o.named = word.clone() }
+            if b == ',' && depth == 2 && top == "servers" { servers += 1 }
+            word = ""
+            key = ""
+            quoted = false
+            i += 1
+            if b != ',' { depth = if opens { depth + 1 } else { depth - 1 } }
+            if depth <= above { return i }
+        } else if b == ':' && (quoted || ends_key(body, i)) {
+            if depth == 1 {
+                top = word.clone()
+                o.top(word)
+            } else if depth == 2 && top == "paths" {
+                o.path(word)
+            }
+            key = word
+            word = ""
+            quoted = false
+            i += 1
+        } else if std.text.is_ascii_space(b) {
+            i += 1
+        } else if b == '#' {
+            i = body.find_from("\n", i) ?? body.len()
+        } else {
+            quoted = b == '"' || b == '\''
+            let start = if quoted { i + 1 } else { i }
+            let end = start
+            while end < body.len() {
+                let c = body.byte(end)
+                if quoted && c == b || !quoted && (is_mark(c) || c == ':' && ends_key(body, end) || c == '#' && std.text.is_ascii_space(body.byte(end - 1))) { break }
+                end += if b == '"' && c == '\\' { 2 } else { 1 }
+            }
+            end = std.num.min(end, body.len())
+            // Nothing longer is a path. Some writers escape the slashes.
+            word = if depth <= 3 && end - start <= 600 { vein.text.slice(body, start, end).trim().replace("\\/", "/") } else { "" }
+            i = if quoted { end + 1 } else { end }
+        }
+    }
+    body.len()
+}
+
+/// Where the brace or bracket is that `value`, the end of a line at `at`, begins with.
+priv fn opening(body: str, at: u64, line: str, value: str) -> Option<u64> {
+    let rest = value.trim()
+    if !rest.starts_with("{") && !rest.starts_with("[") { return .None }
+    let i = body.skip_bytes(at, { b => std.text.is_ascii_space(b) }) + line.len() - rest.len()
+    if i < body.len() && (body.byte(i) == '{' || body.byte(i) == '[') { .Some(i) } else { .None }
+}
+
 /// The paths of a YAML description. Only the lines that matter are looked at, by their indentation:
 /// a whole parser refuses a file that was cut at the read limit, and has to bound aliases and depth
-/// that never matter here.
+/// that never matter here. What stands in braces is read by `flow`.
 priv fn yaml_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
-    let keys: Vec<str> = []
-    let seen: Set<str> = Set.new()
-    let described = false
-    let named = ""
-    let server = ""
+    let o = Outline {}
     let section = ""
     // Where the keys below the section start, 0 before the first. Servers also have a dash.
     let column: u64 = 0
     let dash: u64 = 0
     let servers: u64 = 0
     let from: u64 = 0
-    while from < body.len() && keys.len() < MAX_DESCRIBED {
+    while from < body.len() && o.keys.len() < MAX_DESCRIBED {
         let end = body.find_from("\n", from) ?? body.len()
         let at = body.skip_bytes(from, { b => b == ' ' })
         let indent = at - from
@@ -85,34 +168,48 @@ priv fn yaml_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
         from = end + 1
         if line.is_empty() || line.starts_with("#") { continue }
         let item = line.starts_with("- ")
-        if indent == 0 && !item {
+        // A value in braces, and the levels above it.
+        let flow: Option<u64> = .None
+        let above: u64 = 1
+        if section.is_empty() && line.starts_with("{") {
+            flow = opening(body, at, line, line)
+            above = 0
+        } else if indent == 0 && !item {
             let .Some((key, value)) = entry(line) else { continue }
-            // Generators that sort the keys put `swagger` last, where a cut file doesn't have it.
-            if key == "openapi" || key == "swagger" || key == "info" { described = true }
-            if key == "basePath" { named = scalar(value) }
+            o.top(key)
+            if key == "basePath" { o.named = scalar(value) }
             section = key
             column = 0
+            if key == "paths" || key == "servers" { flow = opening(body, at, line, value) }
         } else if section == "paths" {
-            if column == 0 { column = indent }
-            if indent != column { continue }
-            if entry(line) is .Some((key, _)) && key.starts_with("/") && key.len() <= 512 && seen.insert(key.clone()) { keys.push(key) }
+            if column == 0 {
+                column = indent
+                flow = opening(body, at, line, line)
+            }
+            if indent == column && flow.is_none() && entry(line) is .Some((key, _)) { o.path(key) }
         } else if section == "servers" {
             if item && (servers == 0 || indent == dash) {
                 servers += 1
                 dash = indent
                 let rest = vein.text.tail(line, 1).trim()
+                if servers == 1 {
+                    flow = opening(body, at, line, rest)
+                    above = 2
+                }
                 column = indent + line.len() - rest.len()
                 line = rest
                 indent = column
+            } else if column == 0 {
+                flow = opening(body, at, line, line)
             }
-            if servers != 1 || indent != column || !server.is_empty() { continue }
-            if entry(line) is .Some((key, value)) && key == "url" { server = scalar(value) }
+            if flow.is_none() && servers == 1 && indent == column && o.server.is_empty() && entry(line) is .Some((key, value)) && key == "url" { o.server = scalar(value) }
         }
+        if flow is .Some(i) { from = (body.find_from("\n", o.flow(body, i, section, above)) ?? body.len()) + 1 }
     }
     let out: Vec<str> = []
-    if !described { return out }
-    let base = api_base(t, page, named, server)
-    for key in keys {
+    if !o.described { return out }
+    let base = api_base(t, page, o.named, o.server)
+    for key in o.keys {
         if t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out, p) }
     }
     out
@@ -123,7 +220,10 @@ pub fn described_paths(t: vein.target.Target, page: str, text: str) -> Vec<str> 
     let body = if text.starts_with("\u{feff}") { vein.text.tail(text, 3) } else { text.clone() }
     if !body.trim_start_view().starts_with("{") { return yaml_paths(t, page, body) }
     let out: Vec<str> = []
-    if !body.contains("\"openapi\"") && !body.contains("\"swagger\"") { return out }
+    if !body.contains("\"openapi\"") && !body.contains("\"swagger\"") {
+        // YAML can look like JSON without the quotes.
+        return if body.contains("openapi:") || body.contains("swagger:") { yaml_paths(t, page, body) } else { out }
+    }
     let root = std.json.Cursor.new(std.bytes.of_str(body))
     let named: Option<str> = try root.str_or("basePath", "")
     let server: Option<str> = try first_server(root)

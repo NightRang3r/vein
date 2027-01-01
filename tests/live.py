@@ -464,6 +464,17 @@ def large_source_map_cut_short(vein):
 
 
 @case
+def paths_from_text_files(vein):
+    """a plain text sitemap and an API description with braces lead to their paths"""
+    with Site(planted("listed", "v1/users", "v1/pets/1")) as site:
+        site.routes["/robots.txt"] = reply(f"Sitemap: {site.url}/sitemap.txt\n", kind="text/plain")
+        site.routes["/sitemap.txt"] = reply(f"{site.url}/listed\nhttp://elsewhere.test/away\n", kind="text/plain")
+        site.routes["/openapi.yaml"] = reply('openapi: 3.0.0\nservers: [{url: /v1}]\npaths: {\n  /users: {get: {}},\n  "/pets/{id}": {get: {}}}\n', kind="text/plain")
+        got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words(["openapi.yaml", *misses(20)]))
+        same(got.paths, {"/listed", "/openapi.yaml", "/v1/users", "/v1/pets/1"}, "findings")
+
+
+@case
 def wrong_lengths(vein):
     """a wrong Content-Length spoils only its own request, which is tried again"""
     once = iter([reply("half", length=400)])
