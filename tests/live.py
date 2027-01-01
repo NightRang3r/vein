@@ -452,15 +452,32 @@ def large_source_map(vein):
 
 @case
 def large_source_map_cut_short(vein):
-    """a second look that breaks off or is refused loses only itself"""
+    """a second look that keeps breaking off or being refused loses only itself"""
     body = webpack_map("get('/orders')", 3_000_000)
     for second in (reply("no", 403), reply("no", 503), None, reply(body[:2_000_000], 200, "Connection: close", length=len(body))):
         answers = itertools.chain([reply(body, kind="application/json")], itertools.repeat(second))
         with Site({**planted("before", "after", "orders"), "/app.js.map": lambda r: next(answers)}) as site:
-            got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words(["before", "app.js.map", *misses(100), "after"]))
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", "-v", *vein.words(["before", "app.js.map", *misses(100), "after"]))
             same(got.paths, {"/before", "/after", "/app.js.map"}, "findings")
             # Without any answer, libcurl tries the other open connections first.
-            check(2 <= len(site.asked("/app.js.map")) <= (3 if second else 20), f"{len(site.asked('/app.js.map'))} requests for the map")
+            check(3 <= len(site.asked("/app.js.map")) <= (5 if second else 40), f"{len(site.asked('/app.js.map'))} requests for the map")
+            same(got.err.count(f"Could not read all of the source map {site.url}/app.js.map: "), 1, "lines that tell")
+
+
+@case
+def large_source_map_later(vein):
+    """a second look that fails once is taken again later, and holds up no other map"""
+    first, other = (reply(webpack_map(f"get('/{p}')", 3_000_000), kind="application/json") for p in ("orders", "other"))
+    for failure in (reply("no", 403), reply("no", 503)):
+        answers = itertools.chain([first, failure], itertools.repeat(first))
+        with Site({**planted("orders", "other"), "/app.js.map": lambda r: next(answers), "/other.js.map": other}) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", "-c", 4, "-v", *vein.words(["app.js.map", "other.js.map", *misses(200)]))
+            same(got.paths, {"/orders", "/other", "/app.js.map", "/other.js.map"}, "findings")
+            asked = [r.path for r in site.log]
+            same((asked.count("/app.js.map"), asked.count("/other.js.map")), (3, 2), "requests for the maps")
+            last, before = [i for i, p in enumerate(asked) if p == "/app.js.map"][:-3:-1]
+            check(last - before > 3, "it was asked for again straight away")
+            check("blocking" not in got.err and "Could not read" not in got.err, "it was taken for a block, or for lost")
 
 
 @case

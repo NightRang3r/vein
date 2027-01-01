@@ -9,6 +9,8 @@ const MAX_MAPPED: u64 = 1000
 /// Source maps that are read again because they were cut, and how much of each.
 const MAX_REREAD: u64 = 5
 const REREAD_SIZE: u64 = 16_777_216
+/// How often such a map is asked for again when that fails.
+const REREAD_TRIES: u64 = 1
 const MAX_HOPS: u64 = 2
 const MAX_MUTATED: u64 = 200
 /// Files and directories read out of directory listings.
@@ -61,7 +63,7 @@ struct Job {
     enter: bool = false
     /// Asked a second time after the target refused it for its pace.
     again: bool = false
-    /// Times a made-up name was asked for again.
+    /// Times a made-up name or the rest of a source map was asked for again.
     tries: u64 = 0
     /// Asked for only to read more of a source map that was already dealt with.
     reread: bool = false
@@ -95,7 +97,8 @@ pub struct Engine {
     priv errors: u64
     priv linked: u64
     priv mapped: Set<str>
-    /// Source maps to read again, one at a time for their size, and how many there were.
+    /// Source maps to read again, whether one is under way, and how many there were. One at a time
+    /// for their size, so they never wait in `redo`.
     priv cut_maps: std.VecDeque<Job>
     priv rereading: bool
     priv reread: u64
@@ -421,7 +424,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         }
         return
     }
-    for h in held { e.redo.push_back(h.job.clone()) }
+    for h in held { e.requeue(h.job) }
     if e.watch.wrong.is_empty() {
         e.watch.phase = .Normal
         e.watch.limit = STREAK
@@ -444,6 +447,9 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
     e.control()
 }
 
+/// Has a request sent again that a block swallowed.
+priv fn Engine.requeue(mut e: Engine, job: Job) { if job.reread { e.cut_maps.push_back(job.clone()) } else { e.redo.push_back(job.clone()) } }
+
 /// Undoes what a block at the start did: its pages don't count as the not-found page any more, and
 /// the paths it refused are asked for again.
 fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
@@ -451,7 +457,7 @@ fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
     e.watch.checked -= std.num.min(lost.len(), e.watch.checked)
     for h in std.mem.take(mut e.watch.held) { if blocky(h.reply.status) { lost.push(h.job.clone()) } else { e.watch.held.push(h.clone()) } }
     vein.console.info("${e.target.host} was blocking requests from the start and no longer does, asking again for ${lost.len()} paths")
-    for j in lost { if j.reread || !e.marks.any({ m => m.path == j.path && m.method == j.method }) { e.redo.push_back(j.clone()) } }
+    for j in lost { if j.reread || !e.marks.any({ m => m.path == j.path && m.method == j.method }) { e.requeue(j) } }
     // Block pages that wait for made-up names are among the lost ones already.
     let parked: Map<str, Vec<Parked>> = Map.new()
     e.parked.for_each { key, all => parked.insert(key.clone(), all.filter { p => !blocky(p.reply.status) }) }
@@ -517,11 +523,11 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
 priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     let .Some(job) = e.flight.remove(r.tag) else { return }
     if job.reread {
+        e.rereading = false
+        let good = r.status >= 200 && r.status < 300
         // Also uses what arrived before the time ran out.
-        if r.status >= 200 && r.status < 300 {
-            e.rereading = false
-            e.read_map(job, r.body)
-        } else {
+        if good { e.read_map(job, r.body) }
+        if !good || !r.ok() {
             // A block may have swallowed it. Held without its body, and without counting for one.
             e.watch.held.push(Held { tag: r.tag, job, reply: vein.http.Response { status: r.status, error: r.error.clone() } })
         }
@@ -551,13 +557,18 @@ priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.h
 
 /// Deals with an answer that is known to come from the application.
 priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    if job.reread {
+        // By now later requests got their answers.
+        if job.tries < REREAD_TRIES {
+            e.cut_maps.push_back(Job { tries: job.tries + 1, ..job.clone() })
+        } else {
+            vein.console.verbose("Could not read all of the source map ${e.target.at(job.path)}: ${if r.ok() { "status ${r.status}" } else { r.error }}")
+        }
+        return
+    }
     // Refused for coming too fast, which says nothing about the path.
     if r.status == 429 && !job.again && !e.options.rules.candidate(429, job.method) {
         e.redo.push_back(Job { again: true, ..job.clone() })
-        return
-    }
-    if job.reread {
-        e.rereading = false
         return
     }
     if !job.key.is_empty() {

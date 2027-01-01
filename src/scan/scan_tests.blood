@@ -920,6 +920,31 @@ test "only some of many cut source maps are read again" {
     }
 }
 
+test "a second look at a source map that fails once is taken again, after other requests" {
+    let (one, two) = (webpack("get('/api/v1/users')"), webpack("get('/orders')"))
+    // With more words behind the maps, and with nothing else left to ask for.
+    for count in [0u64, 60] {
+        let (usual, second): (u64, u64) = (0, 0)
+        for failure in [html(404, "whole"), html(403, "no"), html(500, "no"), html(503, "no"), slow(), vein.http.Response { error: "Timeout was reached" }, vein.http.Response { status: 200, body: "{\"version\":3,\"mappings\":\"AA", error: "Timeout was reached" }] {
+            let site = vein.http.Site { block_from: second, block_to: second, block: failure.clone(), ..mapped_site([one.clone(), two.clone()], 1000) }.with("/orders", json(200, "[2, 3]"))
+            provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                let o = options()?
+                o.window = 1
+                let e = engine(o)?
+                e.add(list(["m0.js.map", "m1.js.map"]))
+                e.add(list(numbered(count)))
+                // The first time nothing fails, which tells when the second look is taken.
+                while e.step() { if second == 0 && e.reread > 0 { second = vein.http.Http.stats().requests + 1 } }
+                assert found(e) == ["/api/v1/users", "/m0.js.map", "/m1.js.map", "/orders"]
+                assert !e.rereading && e.watch.strikes == 0 && e.stopped == ""
+                let requests = vein.http.Http.stats().requests
+                // At the end of a scan two control requests stand in for the other ones.
+                if usual == 0 { usual = requests } else { assert requests == usual + (if count == 0 { 3 } else { 1 }) }
+            }
+        }
+    }
+}
+
 test "a block that swallows the second look at a source map is waited out" {
     for block in [html(403, "denied"), vein.http.Response { error: "Timeout was reached" }] {
         for from in 4u64..12 {
@@ -945,7 +970,7 @@ test "a source map refused by a block at the start is still read again" {
         e.watch.held.push(Held { tag: 1, job: job.clone(), reply: html(403, "denied") })
         e.watch.held.push(Held { tag: 2, job: Job { reread: true, ..job.clone() }, reply: html(403, "denied") })
         e.reopen()
-        assert e.redo.len() == 1 && e.watch.held.is_empty()
-        assert e.redo.pop_front() is .Some(j) && j.reread
+        assert e.redo.is_empty() && e.cut_maps.len() == 1 && e.watch.held.is_empty()
+        assert e.cut_maps.pop_front() is .Some(j) && j.reread
     }
 }
