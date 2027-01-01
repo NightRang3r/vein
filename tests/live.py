@@ -626,6 +626,30 @@ def blocked_from_the_start(vein):
 
 
 @case
+def refused_to_the_end(vein):
+    """a target that refuses everything is named at the end, and asked again once with -resume"""
+    saved = vein.dir / "vein" / "resume"
+    words = [*misses(200), "open"]
+    no = reply("<title>Denied</title>", 403)
+    with Site({**planted("open"), "/": no}, missing=no) as shut, Site(planted("open")) as fine:
+        hosts = vein.file("targets.txt", f"{shut.url}\nhttp://localhost:{fine.port}\n")
+        flags = ["-l", hosts, *vein.plain(words)]
+        got = vein.run(*flags)
+        same([r["url"] for r in got.rows], {f"{shut.url}/open", f"http://localhost:{fine.port}/open"}, "findings")
+        check(f"127.0.0.1:{shut.port} refused its front page and 200 of 201 requests (status 403)" in got.err, "the refusal was not reported")
+        check("completed" in got.err and "1 target refused nearly everything" in got.err, "the summary doesn't count it")
+        files = list(saved.glob("*.txt"))
+        same(len(files), 1, "saved files")
+        for site in (shut, fine):
+            site.log.clear()
+        got = vein.run(*flags, "-resume", files[0])
+        same(got.rows, [], "findings of the second run")
+        check({f"/{w}" for w in words} <= {r.path for r in shut.log}, "refused paths were not asked for again")
+        check(not any("miss" in r.path for r in fine.log), "the other target was scanned again")
+        check("counts as finished now" in got.err and not files[0].exists(), "the target is still unfinished")
+
+
+@case
 def targets_in_parallel(vein):
     """two hosts are scanned at the same time, and keep their findings apart"""
     met = threading.Barrier(2)

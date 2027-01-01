@@ -87,14 +87,14 @@ priv fn work(asked: vein.cli.Options) needs {
     let progress = ledger.whole()
     let total = ledger.total
     if !scans { return }
-    let unfinished = vein.stop.requested() || !progress.stopped.is_empty()
-    if unfinished {
+    let cut = vein.stop.requested() || ledger.cut()
+    if cut || !progress.stopped.is_empty() {
         progress.save()
-        vein.console.info("Saved the progress. To continue, run the same command with -resume ${progress.path}")
+        vein.console.info("Saved the progress. To ${if cut { "continue" } else { "ask for the refused paths again later" }}, run the same command with -resume ${progress.path}")
     } else {
         let _: Option<()> = try std.sys.Fs.remove(progress.path)
     }
-    vein.console.info("Scan ${if unfinished { "stopped after" } else { "completed in" }} ${seconds((std.sys.Clock.now() - started) / 1_000_000)}. $total matches found.")
+    vein.console.info("Scan ${if cut { "stopped after" } else { "completed in" }} ${seconds((std.sys.Clock.now() - started) / 1_000_000)}. $total matches found.${if targets.len() > 1 { ledger.refusals() } else { "" }}")
 }
 
 /// Runs the program and answers its exit status.

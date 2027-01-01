@@ -150,16 +150,48 @@ test "an unchecked session is warned about once" {
     assert l.exposes(o, "") && !l.exposes(o, "https")
 }
 
-priv fn remembered(args: Vec<str>, history: str) -> Vec<str> needs {
+priv fn scanned(args: Vec<str>, history: str, resumed: Vec<vein.scan.Saved>) -> Outcome needs {
     vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
     let o = given(args)?
     let plain = Template { probe: vein.request.Probe.plain() }
     let plan = Plan {
         options: o.clone(), rules: rules(o, plain.probe)?, signatures: [], wappalyzer: vein.wappalyzer.Engine.empty(), lists: vein.wordlist.Options { append: o.append.clone() },
-        ai: .None, excluded: vein.target.Excluded.none(), template: plain, resumed: [], history: history.clone(),
+        ai: .None, excluded: vein.target.Excluded.none(), template: plain, resumed: resumed.clone(), history: history.clone(),
     }
-    ["${l.list} ${l.word}" for l in scan_target(plan, vein.target.parse("http://a.com")?, { _ => () })?.lessons]
+    scan_target(plan, vein.target.parse("http://a.com")?, { _ => () })?
+}
+
+priv fn remembered(args: Vec<str>, history: str) -> Vec<str> needs {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
+} fails { Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
+    ["${l.list} ${l.word}" for l in scanned(args, history, [])?.lessons]
+}
+
+test "a target that refused everything is kept for one more try" {
+    let site = vein.http.Site { fallback: vein.http.Response { status: 403, body: "no" } }.page("/login", 200, "sign in")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let first = scanned(["-nfp"], "", [])?
+        let .Some(s) = first.saved else { assert false; return }
+        // Only the finding and the paths that were answered need no second look.
+        assert first.refused && first.found == 1 && s.marks.len() == 1 && s.done.is_empty()
+        let before = vein.http.Http.stats().requests
+        let second = scanned(["-nfp"], "", [s])?
+        assert second.refused && second.found == 1 && second.saved is .None
+        assert vein.http.Http.stats().requests > before + before / 2
+    }
+}
+
+test "the summary counts targets that refused everything" {
+    let l = Ledger { progress: Progress { path: "" }, total: 3 }
+    assert !l.cut() && l.refusals() == ""
+    l.settle("a", .Some(vein.scan.Saved { root: "a" }))
+    l.refused.push("a")
+    assert !l.cut() && l.refusals().starts_with(" 1 target refused")
+    l.refused.push("b")
+    assert l.refusals().starts_with(" 2 targets refused")
+    l.settle("c", .Some(vein.scan.Saved { root: "c" }))
+    assert l.cut()
 }
 
 test "a scan remembers stock words unless told not to" {

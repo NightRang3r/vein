@@ -340,6 +340,27 @@ test "a site that refuses every unknown path is scanned without a pause" {
     }
 }
 
+test "a target that refuses everything to the end says so" {
+    // Open to none or one path, telling paths apart, with a front page of its own, and blocked for a while.
+    for (open, front, until, told) in [(0u64, 403u64, 0u64, true), (1, 403, 0, true), (100, 403, 0, false), (0, 200, 0, false), (0, 403, 150, false)] {
+        let site = vein.http.Site { fallback: html(if until > 0 { 404 } else { 403 }, "no"), block_from: if until > 0 { 1 } else { 0 }, block_to: until, block: html(403, "no") }.page("/", front, "front")
+        for i in 0..open { site = site.page("/p$i", 200, "x ".repeat(i + 1)) }
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            let e = engine(o)?
+            e.profile.status = front
+            e.add(list(numbered(300)))
+            e.run()
+            assert e.stopped == "" && e.findings.len() == open
+            // A refusal is no miss, or a closed site would spoil what earlier scans learned.
+            assert e.missed("/p299") == (front == 200 || until > 0)
+            assert e.refusal().is_some() == told
+            if e.refusal() is .Some(r) { assert r.status == 403 && r.asked == 300 && r.refused == 300 - open }
+        }
+    }
+}
+
 test "a protected area is not a block" {
     let site = vein.http.Site {}
     for i in 0u64..200 { site = site.page("/p$i", 403, "no") }

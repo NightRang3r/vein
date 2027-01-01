@@ -25,6 +25,8 @@ pub struct Ledger {
     /// Whether the user knows that certificates go unchecked.
     priv warned: bool = false
     pub total: u64 = 0
+    /// Roots of the targets that refused nearly everything.
+    pub refused: Vec<str> = []
     priv taken: Set<str> = Set.new()
     /// Why the run can't go on, empty when it can.
     pub broken: str = ""
@@ -70,6 +72,15 @@ pub fn Ledger.whole(l: Ledger) -> Progress {
         if !out.finished.contains(s.root) && !out.stopped.any({ x => x.root == s.root }) { out.stopped.push(s.clone()) }
     }
     out
+}
+
+/// Whether a target was left before its end. One that refused everything is only kept for another try.
+pub fn Ledger.cut(l: Ledger) -> bool { l.whole().stopped.any({ s => !l.refused.contains(s.root) }) }
+
+/// Ends the summary of a run over many targets, where a single line is easily missed.
+pub fn Ledger.refusals(l: Ledger) -> str {
+    if l.refused.is_empty() { return "" }
+    " ${l.refused.len()} ${if l.refused.len() == 1 { "target" } else { "targets" }} refused nearly everything, so nothing is known about what exists there."
 }
 
 /// Notes how far a running target has come.
@@ -127,6 +138,7 @@ priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) need
                     l.total += result.found
                     if !m.scans || !result.reached { return }
                     l.settle(t.root(), result.saved)
+                    if result.refused { l.refused.push(t.root()) }
                     // With more targets to come, what's done should survive whatever happens to this run.
                     if m.tagged { l.whole().save() }
                 }

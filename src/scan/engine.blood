@@ -298,8 +298,19 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
     true
 }
 
+/// What a target did that refused its front page, made-up names and nearly all else to the end.
+pub struct Refusal { pub status: u64, pub refused: u64, pub asked: u64 }
+
+/// `.None` as well when a good part got other answers, since the target tells paths apart then.
+pub fn Engine.refusal(e: Engine) -> Option<Refusal> {
+    let (refused, asked) = (e.watch.doubted.len(), e.watch.checked)
+    if !e.watch.doubtful() || refused == 0 || refused * 10 < asked * 9 { return .None }
+    .Some(Refusal { status: e.watch.missing, refused, asked })
+}
+
 /// Whether this run asked for a path in vain. False when it got no answer or an earlier run asked.
 pub fn Engine.missed(e: Engine, path: str) -> bool {
+    if e.watch.doubtful() { return false }
     let name = e.fold(path)
     if !e.seen.contains(name) || e.done.contains(e.hash(path)) || e.open.contains(path) || e.options.excluded.covers(path) { return false }
     !(e.options.keep_session && ends_session(path)) && !e.marks.any({ m => e.fold(m.path) == name })
@@ -384,8 +395,10 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.watch.limit = std.num.min(e.watch.limit * 2, MAX_STREAK)
         for h in held {
             // A first 429 is asked for again anyway.
-            let counted = blocky(h.reply.status) && (h.reply.status != 429 || h.job.again)
-            if counted && blocky(e.watch.missing) && h.job.key.is_empty() { e.watch.doubted.push(h.job.clone()) }
+            if h.job.key.is_empty() && (h.reply.status != 429 || h.job.again) {
+                e.watch.checked += 1
+                if blocky(h.reply.status) && blocky(e.watch.missing) { e.watch.doubted.push(h.job.clone()) }
+            }
             e.handle(h.job, h.reply)
         }
         return
