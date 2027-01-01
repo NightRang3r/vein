@@ -70,3 +70,61 @@ priv fn is_route(word: str) -> bool {
     let name = vein.text.tail(word, (word.rfind("/") ?? 0))
     !name.contains(".") || name.ends_with(".json") || name.ends_with(".yaml") || name.ends_with(".yml") || is_version(name.replace("/", ""))
 }
+
+/// How many of the common routes are tried below a second folder.
+const SECOND: u64 = 500
+
+/// A folder that starts an API, whatever the site.
+priv fn is_usual(base: str) -> bool { !base.lower().split("/").any({ x => !x.is_empty() && x != "api" && x != "apis" && x != "rest" && !is_version(x) }) }
+
+/// The start of a path up to the folder its API hangs below, like `shop/api/v1/`. Versions only count
+/// inside an API or at the start, since documentation has them too.
+fn api_base(path: str) -> str {
+    let base = ""
+    let dir = ""
+    let parts = path.split("/")
+    for i in 0..std.num.min(parts.len(), 5) {
+        let start = dir == base
+        dir = "$dir${parts[i]}/"
+        let low = parts[i].lower()
+        if low == "api" || low == "apis" || low == "rest" || (start && is_version(low)) { base = dir.clone() }
+    }
+    base
+}
+
+/// Where the target may have its API, relative to its base: the two folders it mentions most, else
+/// the usual ones. Only with `derived` also folders of the target's own.
+fn api_bases(t: vein.target.Target, p: vein.fingerprint.Profile, derived: bool) -> Vec<str> {
+    if in_api(t.base) { return [""] }
+    let counts: Map<str, u64> = Map.new()
+    for path in p.paths {
+        if !path.starts_with(t.base) || path.starts_with("/wp-json/") || vein.fingerprint.is_asset(path) || path.ends_with(".js") { continue }
+        let base = api_base(vein.text.tail(path, t.base.len()))
+        if !base.is_empty() && (derived || is_usual(base)) { counts.insert(base.clone(), (counts.lookup(base) ?? 0) + 1) }
+    }
+    let ranked: Vec<(str, u64)> = []
+    counts.for_each { b, n => ranked.push((b.clone(), n)) }
+    ranked.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    let out = [r.0.clone() for r in ranked]
+    let usual: [str; 2] = if t.host.starts_with("api") { ["", "v1/"] } else { ["api/", "api/v1/"] }
+    for b in usual { if !out.contains(b) { out.push(b.clone()) } }
+    out[..2].to_vec()
+}
+
+/// Words without the folders of the API they were seen in: `users` for `api/v1/users`.
+pub fn resources(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for w in words {
+        let word = w.clone()
+        while word.contains("/") && is_usual(vein.text.before(word, "/")) { word = vein.text.after(word, "/") }
+        if !word.is_empty() && seen.insert(word.clone()) { out.push(word) }
+    }
+    out
+}
+
+/// Whether routes may start right below a folder, as in `/api/v1/` but not in `/api/users/`.
+pub fn starts_api(dir: str) -> bool {
+    let parts = [x.clone() for x in dir.split("/") if !x.is_empty()]
+    !parts.is_empty() && in_api(dir) && is_branch(parts[parts.len() - 1])
+}

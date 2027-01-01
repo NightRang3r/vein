@@ -11,6 +11,8 @@ pub struct Source {
     pub rooted: bool = false
     /// The words come from a built-in or SecLists list, so they say nothing about the target or the user.
     pub stock: bool = false
+    /// Words are routes of an API, so they are only tried again inside one.
+    pub api: bool = false
 }
 
 pub struct Options {
@@ -90,6 +92,8 @@ priv fn api_signal(p: vein.fingerprint.Profile, host: str) -> str {
         }
     }
     for path in p.paths {
+        // WordPress has these on every site, and lists of its own.
+        if path.contains("/wp-json/") { continue }
         if path.contains("/api") || path.contains("/rest/") || path.contains("/v1/") { return "target mentions $path" }
     }
     if host.starts_with("api") { return "host name" }
@@ -110,6 +114,21 @@ priv fn source(name: str, reason: str, words: Vec<str>) -> Source {
 }
 
 priv fn stock(name: str, reason: str, words: Vec<str>) -> Source { Source { stock: true, ..source(name, reason, words) } }
+
+/// What other APIs offer, below the folders where this target's own seems to be. A folder that isn't
+/// named like any API's says something about the target, so words with it are no stock words.
+priv fn routes(t: vein.target.Target, p: vein.fingerprint.Profile, reason: str, derived: bool) -> Vec<Source> {
+    let words = resources(split_builtin(ROUTES))
+    let usual: Vec<str> = []
+    let out: Vec<Source> = []
+    let bases = api_bases(t, p, derived)
+    for i in 0..bases.len() {
+        let below = ["${bases[i]}$w" for w in words[..std.num.min(if i == 0 { words.len() } else { SECOND }, words.len())]]
+        if is_usual(bases[i]) { usual.append_cloned(below) } else { out.push(Source { rooted: true, ..source("derived", "API routes below ${t.base}${bases[i]}", below) }) }
+    }
+    if !usual.is_empty() { out.push(Source { api: true, ..stock("routes", reason, usual) }) }
+    out
+}
 
 /// A list named on the command line: a built-in name, `seclists/<path>`, or a file.
 priv fn named(name: str, seclists: str, extensions: Vec<str>, append: bool) -> Source needs { std.sys.Fs } fails { BadList } {
@@ -138,8 +157,7 @@ priv fn read_seclists(dir: str, file: str) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// SecLists files for the detected technologies. Short lists hold more hits per request, so they go
-/// first.
+/// SecLists files for the detected technologies.
 priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensions: Vec<str>) -> Vec<Source> needs { std.sys.Fs } {
     let out: Vec<Source> = []
     let api = api_signal(p, host)
@@ -170,7 +188,6 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
         if bare.is_empty() || !extensions.contains(ext) || !serves(p, ext, tech) { continue }
         out.push(stock("common.$ext", "target serves .$ext pages", ["$w.$ext" for w in bare]))
     }
-    out.sort_by { a, b => a.words.len().cmp(b.words.len()) }
     out
 }
 
@@ -194,8 +211,11 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
     }
     let observed = Source { name: "observed", reason: "mentioned by the target", words: linked, absolute: true }
     if !o.only.is_empty() && o.links && !observed.words.is_empty() && !o.exclude.contains(observed.name) { out.push(observed.clone()) }
-    for name in o.only { out.push(named(name, o.seclists, extensions, explicit)?) }
-    for name in o.append { out.push(named(name, o.seclists, extensions, explicit)?) }
+    let asked = o.only.clone()
+    asked.append_cloned(o.append)
+    for name in asked {
+        if name == "routes" { out.append_cloned(routes(t, p, "requested", o.mutations)) } else { out.push(named(name, o.seclists, extensions, explicit)?) }
+    }
     if !o.only.is_empty() { return out }
 
     // Applications before the infrastructure under them, each most certain first.
@@ -225,7 +245,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
             }
         }
         for e in all {
-            if e.tier != tier || !e.tags.is_empty() { continue }
+            if e.tier != tier || !e.tags.is_empty() || e.name == "routes" { continue }
             if e.name == "names" {
                 for ext in extensions {
                     let why = suggested.find_index({ s => s.0 == ext && !explicit })
@@ -243,9 +263,12 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
             auto.push(source("words", "used on the front page", expand(p.words, extensions, true)))
         }
     }
-    if !o.exclude.contains("seclists") {
-        for s in from_seclists(p, t.host, o.seclists, extensions) { auto.push(s.clone()) }
-    }
+    // Short lists hold more hits per request, so they go first.
+    let long: Vec<Source> = if o.exclude.contains("seclists") { [] } else { from_seclists(p, t.host, o.seclists, extensions) }
+    let api = api_signal(p, t.host)
+    if !api.is_empty() && !o.exclude.contains("routes") { long.append_cloned(routes(t, p, api, o.mutations)) }
+    long.sort_by { a, b => a.words.len().cmp(b.words.len()) }
+    auto.append_cloned(long)
     let listed: Vec<Source> = []
     for i in 0..auto.len() {
         let s = auto[i].clone()

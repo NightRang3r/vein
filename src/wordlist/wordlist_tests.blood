@@ -178,3 +178,55 @@ test "words found before go first, within the lists that fit" {
 test "only odd extensions are the user's own" {
     assert unusual_extensions(Options { extensions: [".PHP", "acme"], tech_extensions: [("java", "jspx"), ("java", "crm")] }) == ["acme", "crm"]
 }
+
+priv fn parts(t: vein.target.Target, p: vein.fingerprint.Profile, name: str) -> Vec<Source> needs { std.sys.Fs } fails { BadList } {
+    [s.clone() for s in plan(t, p, Options {})? if s.name == name && s.reason != "variants of mentioned paths"]
+}
+
+priv fn bases(url: str, paths: Vec<str>) -> Vec<str> fails { vein.target.BadTarget } { api_bases(vein.target.parse(url)?, vein.fingerprint.Profile { paths: paths.clone() }, true) }
+
+test "routes other apis have are tried where this one is" {
+    provide { std.sys.MemFs } {
+        let t = vein.target.parse("https://acme.com")?
+        let plain = vein.fingerprint.Profile { techs: [tech("express", "framework")] }
+        let got = parts(t, plain, "routes")?
+        assert got.len() == 1 && got[0].stock && got[0].api && !got[0].rooted && got[0].words.len() == 2000
+        assert got[0].words[0] == "api/categories" && got[0].words[1500] == "api/v1/categories"
+        assert parts(t, vein.fingerprint.Profile { techs: [tech("php", "language")], paths: ["/wp-json/forms/v1/x"] }, "routes")?.is_empty()
+        // A folder of the target's own must not get into the history.
+        plain.paths = ["/shop/api/v2/cart", "/shop/api/v2/me", "/api/health", "/docs/v2/x"]
+        let own = parts(t, plain, "derived")?
+        assert own.len() == 1 && own[0].rooted && !own[0].stock && own[0].words.len() == 1500 && own[0].words[0] == "shop/api/v2/categories"
+        assert parts(t, plain, "routes")?[0].words[0] == "api/categories"
+        assert !plan(t, plain, Options { exclude: ["routes"] })?.any({ s => s.name == "routes" || s.reason.starts_with("API routes") })
+        let strict = plan(t, plain, Options { mutations: false })?
+        assert strict.any({ s => s.name == "routes" && s.words.len() == 2000 }) && !strict.any({ s => s.name == "derived" })
+    }
+}
+
+test "where an api hangs" {
+    assert api_base("shop/api/v1/users") == "shop/api/v1/" && api_base("v2/x") == "v2/" && api_base("api") == "api/" && api_base("docs/v2/x").is_empty() && api_base("").is_empty() && api_base("a/b/c/d/e/api").is_empty()
+    assert bases("http://a.com", [])? == ["api/", "api/v1/"] && bases("http://api.a.com", [])? == ["", "v1/"] && bases("http://a.com/api/v1/", ["/api/v1/x"])? == [""]
+    assert bases("http://a.com", ["/v1/x", "/rest/a", "/rest/b"])? == ["rest/", "v1/"]
+    assert bases("http://a.com", ["/API/x"])? == ["API/", "api/"] && bases("http://a.com/app/", ["/app/api/x", "/api/y"])? == ["api/", "api/v1/"]
+    assert resources(["api/v1/users", "/rest/users", "api/auth/me", "api"]) == ["users", "auth/me", "api"]
+    assert starts_api("/x/api/") && starts_api("/api/v2/") && !starts_api("/api/users/") && !starts_api("/admin/") && !starts_api("/")
+}
+
+test "the routes list by name follows the target too" {
+    provide { std.sys.MemFs } {
+        let t = vein.target.parse("http://a.com/api/")?
+        let got = plan(t, vein.fingerprint.Profile {}, Options { only: ["routes"] })?
+        assert got.len() == 1 && got[0].words.len() == 1500 && got[0].words[0] == "categories"
+    }
+}
+
+test "words of the routes list found before go first" {
+    provide { std.sys.MemFs } {
+        let t = vein.target.parse("http://a.com")?
+        let p = vein.fingerprint.Profile { techs: [tech("express", "framework")] }
+        let got = plan(t, p, Options { proven: [("routes", "api/carts")] })?
+        let .Some(at) = got.find_index({ s => s.name == "routes" }) else { assert false; return }
+        assert got[at].words == ["api/carts"] && got[at].api && got[at + 1].name != "routes"
+    }
+}

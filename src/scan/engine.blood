@@ -1060,9 +1060,10 @@ priv fn Engine.descend(mut e: Engine, job: Job, dir: str) needs { vein.console.C
     }
     vein.console.verbose("Descending into $dir")
     for s in e.sources {
-        if s.absolute || s.rooted || s.name == "host" { continue }
-        e.progress.total += s.words.len()
-        e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words: s.words.clone(), depth: job.depth + 1, hops: job.hops, listed: true })
+        if s.absolute || s.rooted || s.name == "host" || (s.api && !vein.wordlist.starts_api(dir)) { continue }
+        let words = if s.api { vein.wordlist.resources(s.words) } else { s.words.clone() }
+        e.progress.total += words.len()
+        e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words, depth: job.depth + 1, hops: job.hops, listed: true })
     }
 }
 
@@ -1088,13 +1089,16 @@ priv fn Engine.branch(mut e: Engine, job: Job, f: Finding) needs { vein.console.
     vein.console.verbose("Looking for routes below ${f.path}")
     let sources: Vec<vein.wordlist.Source> = []
     // The path itself says what the fingerprint may not have.
-    if vein.wordlist.in_api(dir) && e.lists.only.is_empty() && !e.lists.exclude.contains("api") && !e.sources.any({ s => s.name == "api" }) {
-        sources.push(vein.wordlist.Source { name: "api", reason: "", words: vein.wordlist.split_builtin(vein.wordlist.API) })
+    if vein.wordlist.in_api(dir) && e.lists.only.is_empty() {
+        for (name, text) in [("api", vein.wordlist.API), ("routes", vein.wordlist.ROUTES)] {
+            if e.lists.exclude.contains(name) || e.sources.any({ s => s.name == name }) { continue }
+            sources.push(vein.wordlist.Source { name: name.clone(), reason: "", words: vein.wordlist.split_builtin(text), api: name == "routes" })
+        }
     }
     sources.append_cloned(e.sources)
     for s in sources {
-        if s.absolute || s.rooted || s.name == "host" { continue }
-        let words = if e.lists.only.is_empty() { vein.wordlist.route_words(s.words, dir) } else { s.words.clone() }
+        if s.absolute || s.rooted || s.name == "host" || (s.api && !vein.wordlist.starts_api(dir)) { continue }
+        let words = if s.api { vein.wordlist.resources(s.words) } else if e.lists.only.is_empty() { vein.wordlist.route_words(s.words, dir) } else { s.words.clone() }
         if words.is_empty() { continue }
         e.progress.total += words.len()
         e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words, depth: job.depth + 1, hops: job.hops, listed: true })

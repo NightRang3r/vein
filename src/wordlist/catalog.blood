@@ -68,6 +68,7 @@ pub fn catalog() -> Vec<Entry> {
         entry("perl", "CGI scripts", .Language, "perl", PERL),
         entry("exposures", "Version control, secrets, configuration and logs", .Exposure, "", EXPOSURES),
         entry("api", "REST endpoints and API documentation", .Exposure, "", API),
+        entry("routes", "API routes seen on many websites", .General, "", ROUTES),
         entry("common", "Directories and routes seen on any kind of site", .General, "", COMMON),
         entry("names", "File names tried with every extension", .General, "", NAMES),
         entry("backups", "Archives and database dumps", .General, "", BACKUPS),

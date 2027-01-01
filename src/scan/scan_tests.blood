@@ -1112,3 +1112,23 @@ test "pages of a short block are not findings, and what it swallowed is found" {
         }
     }
 }
+
+test "routes of other apis are only tried again at the start of one" {
+    let json = vein.http.Response { status: 200, body: "{}", headers: [vein.http.Header { name: "content-type", value: "application/json" }] }
+    let site = vein.http.Site {}.with("/admin", moved("/admin/")).with("/admin/", html(200, "panel")).with("/admin/users", html(200, "wasted"))
+        .with("/back", moved("/back/")).with("/back/", html(200, "back office")).with("/back/api", json.clone()).with("/back/api/users", json.clone()).with("/v2", json)
+        .with("/v2/users", html(200, "these are the users"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.calibrate = false
+        let e = engine(o)?
+        e.lists.exclude = ["api", "words"]
+        e.add(list(["admin", "back", "v2", "api"]))
+        e.add(vein.wordlist.Source { name: "routes", reason: "", words: ["api/users"], stock: true, api: true })
+        e.run()
+        let all = found(e)
+        assert all.contains("/v2/users") && all.contains("/back/api/users") && !all.contains("/admin/users")
+        assert e.findings.any({ f => f.path == "/v2/users" && f.source == "routes" })
+    }
+}

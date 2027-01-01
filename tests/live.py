@@ -283,6 +283,21 @@ def automatic_lists(vein):
 
 
 @case
+def common_api_routes(vein):
+    """routes other APIs have are tried where the target has its own, and only on one with an API"""
+    data = lambda *names: {f"/{n}": reply(json.dumps({n: "x" * 9 * i}), kind="application/json") for i, n in enumerate(names)}
+    there = data("shop/api/cart", "shop/api/stores", "shop/api/reviews/summary", "api/webinars", "api/v1/banners")
+    for page, found in [('<script>fetch("/shop/api/cart")</script>', {"/shop/api/cart", "/shop/api/stores", "/shop/api/reviews/summary"}), ("", {"/api/webinars", "/api/v1/banners"})]:
+        with Site({**there, "/": reply(f"<title>Shop</title>{page}", 200, "X-Powered-By: Express")}) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-nh")
+            same(got.paths, found, "findings")
+            same({r["source"] for r in got.rows} - {"observed"}, {"derived" if page else "routes"}, "sources")
+    with Site({**there, "/": reply("<title>Shop</title>", 200, "X-Powered-By: PHP/8.2")}) as site:
+        vein.run("-u", site.url, "-rl", 0, "-nh")
+        check(not site.asked("/api/webinars"), "routes were tried without a sign of an API")
+
+
+@case
 def one_page_for_everything(vein):
     """a site that answers 200 to everything yields only the real pages"""
     with Site(planted("admin", "config.php", "api/users"), missing=reply("<title>App</title>" + "shell " * 50)) as site:
