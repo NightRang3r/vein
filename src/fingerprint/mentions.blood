@@ -1,4 +1,4 @@
-/// Finding paths in replies that name them without linking: JSON and plain text.
+/// Finding paths in replies that name them without linking: JSON, plain text and HTML comments.
 namespace vein.fingerprint
 
 /// Paths taken from one reply.
@@ -7,6 +7,8 @@ const MAX_MENTIONED: u64 = 100
 const MAX_ALIKE: u64 = 20
 /// Plain text beyond this is a log or a document.
 const SMALL_TEXT: u64 = 65_536
+/// Longer comments are disabled parts of the page, whose links are found anyway.
+const MAX_COMMENT: u64 = 4096
 
 /// Folders of the machine, which error messages and settings name.
 const MACHINE: [str; 8] = ["/var/", "/usr/", "/etc/", "/opt/", "/srv/", "/proc/", "/mnt/", "/Users/"]
@@ -80,10 +82,49 @@ fn Mentions.read_text(mut m: Mentions, body: str) {
     while from < body.len() {
         let at = body.find_from("://", from) ?? body.len()
         if at == body.len() { return }
-        from = body.skip_bytes(at, { b => !std.text.is_ascii_space(b) && !["\"", "'", "<", ">", "(", ")", "[", "]", "`", ",", ";"].any({ q => q.byte(0) == b }) })
+        from = body.skip_bytes(at, { b => !is_gap(b) && b != '<' && b != '>' && b != '[' && b != ']' })
         let end = body.rskip_bytes(from, { b => b == '.' || b == ':' || b == '!' || b == '?' })
         let scheme = if at >= 5 && vein.text.has_at(body, "https", at - 5) { "https" } else if at >= 4 && vein.text.has_at(body, "http", at - 4) { "http" } else { continue }
         if end > at { m.add("$scheme${vein.text.slice(body, at, end)}") }
+    }
+}
+
+/// Takes the paths and addresses out of what somebody wrote between `<!--` and `-->`. Most comments
+/// with a slash only mark where an element ends, as in `<!-- /header -->`.
+fn Mentions.read_comment(mut m: Mentions, comment: str) {
+    let low = std.text.ascii_lower_str(comment)
+    let start = low.trim_start_view()
+    if ["[if", "<![", "!"].any({ s => start.starts_with(s) }) || ["licen", "copyright", "(c)", "\u{a9}", "all rights reserved"].any({ s => low.contains(s) }) { return }
+    let last = ""
+    let taken = false
+    let from: u64 = 0
+    while from < comment.len() {
+        let at = comment.skip_bytes(from, is_gap)
+        let end = comment.skip_bytes(at, { b => !is_gap(b) })
+        from = end
+        if at == end { return }
+        let word = vein.text.before(vein.text.slice(comment, at, comment.rskip_bytes(end, { b => b == '.' || b == ':' || b == '!' || b == '?' })), "<")
+        if ["end", "ends", "/end", "close", "closes", "closing"].any({ w => w == word.lower() }) { return }
+        let name = if word.starts_with("/") { vein.text.tail(word, 1) } else { "" }
+        // A name alone could be an element's, so it takes a word before it that isn't one as well.
+        let marks = !name.contains("/") && !name.contains(".") && (last.is_empty() || !taken && ["/", ".", "#"].any({ c => last.starts_with(c) }))
+        taken = is_address(word) || is_rooted(word) && !name.starts_with(".") && !marks
+        if taken { m.add(word) }
+        last = word
+    }
+}
+
+priv fn is_gap(b: u8) -> bool { std.text.is_ascii_space(b) || b == '"' || b == '\'' || b == '`' || b == '(' || b == ')' || b == ',' || b == ';' }
+
+fn Mentions.read_comments(mut m: Mentions, body: str) {
+    let from: u64 = 0
+    while from < body.len() && m.paths.len() < MAX_MENTIONED {
+        let at = body.find_from("<!--", from) ?? body.len()
+        if at == body.len() { return }
+        let end = body.find_from("-->", at + 4) ?? body.len()
+        if end == body.len() { return }
+        from = end + 3
+        if end - at <= MAX_COMMENT { m.read_comment(vein.text.slice(body, at + 4, end)) }
     }
 }
 
@@ -102,6 +143,8 @@ pub fn mentioned_paths(t: vein.target.Target, page: str, r: vein.http.Response) 
         if (start.starts_with("{") || start.starts_with("[") || start.starts_with("\u{feff}")) && !is_source_or_api(r.body) { m.read_json(r.body) }
     } else if kind == "text/plain" && r.body.len() <= SMALL_TEXT && !r.truncated {
         m.read_text(r.body)
+    } else if kind.contains("html") {
+        m.read_comments(r.body)
     }
     m.paths
 }

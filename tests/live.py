@@ -548,6 +548,20 @@ def paths_in_json_and_text(vein):
 
 
 @case
+def paths_in_comments(vein):
+    """paths in HTML comments are tried, and those that close an element aren't"""
+    home = "<title>Home</title><!-- old admin: /admin-old/ --><!-- <a href='/disabled'>x</a> --><p>x</p><!-- /wp:paragraph --><!-- /.container --><!-- /footer -->"
+    with Site(planted("admin-old/", "disabled", "footer", "deeper/still", "second")) as site:
+        site.routes["/"] = reply(home)
+        site.routes["/second"] = reply(f"<title>Second</title><!-- see {site.url}/deeper/still -->" + "text " * 99)
+        got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words(["second", *misses(20)]))
+        same(got.paths, {"/admin-old/", "/disabled", "/second", "/deeper/still"}, "findings")
+        same((got.row("/admin-old/")["source"], got.row("/deeper/still")["source"]), ("observed", "linked"), "sources")
+        check(not site.asked("/footer") and not site.asked("/.container"), "the end of an element was taken for a path")
+        check("/admin-old/" in vein.fingerprint("-u", site.url)["paths"], "the fingerprint doesn't show it")
+
+
+@case
 def wrong_lengths(vein):
     """a wrong Content-Length spoils only its own request, which is tried again"""
     once = iter([reply("half", length=400)])

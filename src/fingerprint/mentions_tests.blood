@@ -51,3 +51,29 @@ test "plain text gives the addresses on the target" {
     for part in ["://", "https://", "\u{e9}://\u{e9}", "https://a.com/.?!", "https://a.com:"] { assert mentioned("/x", "text/plain", part.repeat(3000))?.len() <= 1 }
     assert mentioned("/x", "text/plain", "https://a.com/x ${" ".repeat(70_000)}")?.is_empty()
 }
+
+test "comments give the paths somebody wrote down" {
+    for (comment, path) in [
+        (" old admin: /admin-old/ ", "/admin-old/"), ("TODO: remove /backup.zip, it is public!", "/backup.zip"), ("moved to https://A.com/new/login?x=1.", "/new/login"),
+        ("/panel/", "/panel/"), (" /old/index.php ", "/old/index.php"), ("#include virtual=\"/inc/top.html\" ", "/inc/top.html"), ("login is at /signin2", "/signin2"),
+        ("<p>see /caf\u{e9}/x</p>", "/caf\u{e9}/x"), ("- /a1/b\n- /wp/ bye", "/a1/b"), ("old: /one, /two", "/two"),
+    ] { assert mentioned("/", "text/html", "<p>x</p><!--$comment--><b>")?.contains(path) }
+    assert mentioned("/sub/", "text/html", "<!--a /x/y --><!-- b /x/y --><!--c /x/z.php")? == ["/x/y"]
+}
+
+test "comments that name no path" {
+    for comment in [
+        "/wp:paragraph", " /.container ", " /header ", " /#main ", " /.row /.col ", " .row /col ", " #main /main ", " /header /footer ", " / Yoast SEO plugin. ", " /main content ", " end /main/nav ", " End of /site/top ", "[if lt IE 9]><script src=/x/y.js></script><![endif]", "<![endif]",
+        " Licensed under MIT, see /docs/licence.txt ", "! theme v1 /dist/theme.js ", " Copyright Acme /about/us ", " http://www.w3.org/TR/html4 ", " 01/02/2026 and/or ", " <br /> </div></li> ", " /* x */ // y /a[b]/ ", " template: /var/www/site/x.php ", "", " ", "/", "-", " see /x.png ", " BEGIN 'core/x.html.twig' ",
+    ] { assert mentioned("/", "text/html", "<!--$comment-->")?.is_empty() }
+    assert mentioned("/", "text/html", "<p>see /not/a/comment</p>")?.is_empty()
+}
+
+test "comments stay cheap and harmless" {
+    let text = "<!-- \u{e9}/x /\u{e9}\u{e9}: a /\u{e9}/y. --><!--\u{130} /z/z-->"
+    for end in 0..text.len() { if text.is_char_boundary(end) { let _ = mentioned("/", "text/html", vein.text.slice(text, 0, end))? } }
+    for part in ["<!--", "-->", "<!-->", "<!--->", "<!-- -->", "<!--/-->", "<!--a /b/c-->", "/a/b ", "\u{e9}", ". : ! ? "] {
+        for start in ["", "<!--", "<!-- a "] { assert mentioned("/", "text/html", "$start${part.repeat(200_000)}-->")?.len() <= 1 }
+    }
+    assert mentioned("/", "text/html", std.text.join(["<!-- at /d$i/x -->" for i in 0u64..3000], ""))?.len() == MAX_MENTIONED
+}

@@ -12,7 +12,7 @@ const REREAD_SIZE: u64 = 16_777_216
 /// How often such a map is asked for again when that fails.
 const REREAD_TRIES: u64 = 1
 const MAX_HOPS: u64 = 2
-/// Paths that JSON and plain text mention, and those from files that list their folder.
+/// Paths that JSON, plain text and comments mention, and those from files that list their folder.
 const MAX_MENTIONED: u64 = 300
 const MAX_LEFT: u64 = 2000
 const MAX_MUTATED: u64 = 200
@@ -992,7 +992,7 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
 }
 
 /// Queues what a finding names in other ways than links: the files of its folder, or addresses in
-/// JSON and plain text.
+/// JSON, plain text and comments.
 priv fn Engine.read_mentions(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.console.Console } {
     if job.hops >= MAX_HOPS || r.status >= 300 { return }
     let left = vein.fingerprint.leftover(job.path)
