@@ -668,6 +668,27 @@ def refused_to_the_end(vein):
 
 
 @case
+def login_for_everything(vein):
+    """a target that asks for a login everywhere is named at the end, and scanned without delay"""
+    saved, words = vein.dir / "vein" / "resume", [*misses(200), "login"]
+    closed = reply("<title>Who are you?</title>", 401, 'WWW-Authenticate: Basic realm="x"')
+    def away(r):
+        return reply("", 302, f"Location: /login?next={urllib.parse.quote(r.target)}")
+    for site, line in [(Site({"/": closed}, missing=closed), "wants a login for its front page and 201 of 201 requests (status 401)"),
+                       (Site({"/": away, **planted("login")}, missing=away), "redirects its front page and 200 of 201 requests to /login, which looks like a login"),
+                       (Site({"/login": closed, **{f"/{m}": closed for m in misses(100)}}), "")]:
+        with site, Site() as fine:
+            got = vein.run("-l", vein.file("targets.txt", f"{site.url}\nhttp://localhost:{fine.port}\n"), *vein.plain(words))
+            check(line in got.err if line else "login" not in got.err.replace("/login", ""), f"{line or 'nothing'!r} was expected")
+            check(("1 target refused nearly everything" in got.err) == bool(line), "the summary is wrong")
+            check("completed" in got.err and not list(saved.glob("*.txt")), "the target counts as unfinished")
+            if line:
+                made_up = [r for r in site.log if "/vn" in r.path]
+                check(len(site.log) <= 201 + 2 + 4 + 4, f"{len(site.log)} requests")
+                check(len(made_up) <= 5 and got.seconds < 10, "it was taken for a block")
+
+
+@case
 def targets_in_parallel(vein):
     """two hosts are scanned at the same time, and keep their findings apart"""
     met = threading.Barrier(2)

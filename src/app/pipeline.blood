@@ -175,6 +175,12 @@ priv fn refused_line(t: vein.target.Target, r: vein.scan.Refusal, resumed: bool)
     "${t.host} refused its front page and ${r.refused} of ${r.asked} requests (status ${r.status}), which says nothing about what exists there. It may answer a slower scan (-rl 5 -c 1), another address or your browser's cookies (-H \"Cookie: ...\")$end"
 }
 
+priv fn login_line(t: vein.target.Target, r: vein.scan.Refusal) -> str {
+    let all = "its front page and ${r.refused} of ${r.asked} requests"
+    let what = if r.login == "401" { "wants a login for $all (status 401), which" } else { "redirects $all to ${vein.console.printable(r.login, 200)}, which looks like a login and" }
+    "${t.host} $what says nothing about what exists there. Scan it again with a login, -H \"Authorization: ...\" or -H \"Cookie: ...\", and with -vc so that nobody on the way can read it"
+}
+
 pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> ()) -> Outcome needs {
     vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Halt } {
@@ -270,9 +276,11 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
     let lessons = lessons(plan, lists, engine, earlier, book)
     if engine.stopped.is_empty() {
         let .Some(r) = engine.refusal() else { return Outcome { found: engine.findings.len(), lessons } }
-        vein.console.error(refused_line(t, r, earlier.is_some()))
-        // Worth one more try later. A target that refuses then, too, just answers like that.
-        let saved: Option<vein.scan.Saved> = if earlier.is_some() { .None } else { .Some(engine.saved()) }
+        let closed = !r.login.is_empty()
+        vein.console.error(if closed { login_line(t, r) } else { refused_line(t, r, earlier.is_some()) })
+        // Worth one more try later. A target that refuses then, too, just answers like that, and one
+        // that wants a login does so until the user has one, which takes a new scan.
+        let saved: Option<vein.scan.Saved> = if closed || earlier.is_some() { .None } else { .Some(engine.saved()) }
         return Outcome { found: engine.findings.len(), saved, refused: true, lessons }
     }
     let line = "Stopped scanning ${t.host}: ${engine.stopped}"

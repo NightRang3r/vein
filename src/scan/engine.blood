@@ -305,19 +305,26 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
 }
 
 /// What a target did that refused its front page, made-up names and nearly all else to the end.
-@derive(Copy)
-pub struct Refusal { pub status: u64, pub refused: u64, pub asked: u64 }
+pub struct Refusal {
+    pub status: u64
+    pub refused: u64
+    pub asked: u64
+    /// What it asked for instead: "401", or the login page it redirects to. Empty for a plain refusal.
+    pub login: str
+}
 
 /// `.None` as well when a good part got other answers, since the target tells paths apart then.
 pub fn Engine.refusal(e: Engine) -> Option<Refusal> {
-    let (refused, asked) = (e.watch.doubted.len(), e.watch.checked)
-    if !e.watch.doubtful() || refused == 0 || refused * 10 < asked * 9 { return .None }
-    .Some(Refusal { status: e.watch.missing, refused, asked })
+    let login = e.watch.login()
+    let refused = if login.is_empty() { e.watch.doubted.len() } else { e.watch.logins.lookup(login) ?? 0 }
+    let asked = e.watch.checked
+    if (login.is_empty() && !e.watch.doubtful()) || refused == 0 || refused * 10 < asked * 9 { return .None }
+    .Some(Refusal { status: e.watch.missing, refused, asked, login })
 }
 
 /// Whether this run asked for a path in vain. False when it got no answer or an earlier run asked.
 pub fn Engine.missed(e: Engine, path: str) -> bool {
-    if e.watch.doubtful() { return false }
+    if e.watch.doubtful() || !e.watch.login().is_empty() { return false }
     let name = e.fold(path)
     if !e.seen.contains(name) || e.done.contains(e.hash(path)) || e.open.contains(path) || e.options.excluded.covers(path) { return false }
     !(e.options.keep_session && ends_session(path)) && !e.marks.any({ m => e.fold(m.path) == name })
@@ -378,7 +385,11 @@ priv fn Engine.check(mut e: Engine) needs { vein.http.Http, vein.console.Console
 
 priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     e.watch.waiting -= 1
-    if r.ok() { if job.control == .Front { e.watch.new_front = r.status } else { e.watch.new_missing = r.status } }
+    if r.ok() {
+        let login = e.login_of(job.path, r)
+        if job.control == .Front { e.watch.new_front = r.status } else { e.watch.new_missing = r.status }
+        if job.control == .Front { e.watch.front_login = login } else { e.watch.missing_login = login }
+    }
     let problem = if e.watch.settled { e.watch.problem(job.control, r) } else { "" }
     if !problem.is_empty() {
         e.watch.wrong = problem
@@ -405,10 +416,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.watch.limit = std.num.min(e.watch.limit * 2, MAX_STREAK)
         for h in held {
             // A first 429 is asked for again anyway.
-            if h.job.key.is_empty() && !h.job.reread && (h.reply.status != 429 || h.job.again) {
-                e.watch.checked += 1
-                if blocky(h.reply.status) && blocky(e.watch.missing) { e.watch.doubted.push(h.job.clone()) }
-            }
+            if h.job.key.is_empty() && !h.job.reread && (h.reply.status != 429 || h.job.again) && blocky(h.reply.status) && blocky(e.watch.missing) { e.watch.doubted.push(h.job.clone()) }
             e.handle(h.job, h.reply)
         }
         return
@@ -440,6 +448,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
 /// the paths it refused are asked for again.
 fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
     let lost = std.mem.take(mut e.watch.doubted)
+    e.watch.checked -= std.num.min(lost.len(), e.watch.checked)
     for h in std.mem.take(mut e.watch.held) { if blocky(h.reply.status) { lost.push(h.job.clone()) } else { e.watch.held.push(h.clone()) } }
     vein.console.info("${e.target.host} was blocking requests from the start and no longer does, asking again for ${lost.len()} paths")
     for j in lost { if j.reread || !e.marks.any({ m => m.path == j.path && m.method == j.method }) { e.redo.push_back(j.clone()) } }
@@ -555,6 +564,9 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         e.calibrated(job, r)
         return
     }
+    e.watch.checked += 1
+    let login = e.login_of(job.path, r)
+    if !login.is_empty() { e.watch.logins.insert(login.clone(), (e.watch.logins.lookup(login) ?? 0) + 1) }
     if job.enter && r.ok() {
         let page = vein.fingerprint.Page.from(r, job.path)
         if r.status == 200 && vein.fingerprint.is_listing(page) { let _ = e.listings.insert(job.path.clone()) }
@@ -731,6 +743,18 @@ priv fn Engine.location(e: Engine, path: str, r: vein.http.Response) -> str {
     let raw = r.header("location")
     if raw.is_empty() { return raw }
     if !raw.contains("?") && e.target.resolve(path, raw) is .Some(p) { p } else { raw }
+}
+
+/// Which login an answer asks for: "401", or the page it redirects to if that is named like one.
+/// Empty for anything else.
+priv fn Engine.login_of(e: Engine, path: str, r: vein.http.Response) -> str {
+    if r.status == 401 { return "401" }
+    if r.status < 300 || r.status >= 400 { return "" }
+    // Java servers put the session behind a semicolon.
+    let raw = vein.text.before(vein.text.before(r.header("location"), "?"), ";")
+    if raw.len() > 512 { return "" }
+    let to = e.target.resolve(path, raw) ?? raw
+    if ["login", "logon", "signin", "sign-in", "sign_in", "/auth/", "//auth.", "oauth", "/authorize", "/sso/", "//sso.", "/saml"].any({ w => "$to/".lower().contains(w) }) { to } else { "" }
 }
 
 priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.console.Console, Sink, std.sys.Fs } {

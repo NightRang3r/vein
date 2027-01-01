@@ -182,6 +182,16 @@ test "a target that refused everything is kept for one more try" {
     }
 }
 
+test "a target that asks for a login is finished, and teaches nothing" {
+    for (front, refused) in [(401u64, true), (200, false)] {
+        let site = vein.http.Site { fallback: vein.http.Response { status: 401, body: "who are you" } }.page("/", front, "front")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null, std.sys.Env.Empty } {
+            let got = scanned(["-nfp"], "/h", [])?
+            assert got.refused == refused && got.saved is .None && got.lessons.is_empty()
+        }
+    }
+}
+
 test "a fingerprint after a block keeps to what the flags allow" {
     let many = std.text.join(["p$i" for i in 0u64..100], "\n")
     for (flags, found) in [("-aw /own.txt", 3u64), ("-aw /own.txt -ew wordpress", 2), ("-aw /own.txt -ew observed,derived", 2), ("-aw /own.txt -te wordpress=zz", 4),

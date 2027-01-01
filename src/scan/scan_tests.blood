@@ -426,6 +426,50 @@ test "a target that refuses everything to the end says so" {
     }
 }
 
+priv fn answer(status: u64, to: str) -> vein.http.Response { vein.http.Response { status, ..moved(to) } }
+
+test "a target that asks everyone for a login says so, and is scanned like any other" {
+    // Statuses and where redirects lead, for the front page and for made-up names: without and with
+    // an open path, telling paths apart, closed only in front or only below, and redirects to a
+    // login, to no login, to one from the front page alone, and to different ones.
+    for (first, rest, open, asks) in [((401u64, ""), (401u64, ""), 0u64, "401"), ((401, ""), (401, ""), 1, "401"), ((401, ""), (401, ""), 100, ""), ((401, ""), (404, ""), 0, ""), ((200, ""), (401, ""), 0, ""),
+        ((302, "http://a.com/login;id=7?next=/x"), (302, "/login?next=/y"), 1, "/login"), ((302, "https://id.com/auth"), (302, "https://id.com/auth?x=1"), 0, "https://id.com/auth"), ((302, "https://authentic.com/"), (302, "https://authentic.com/"), 0, ""), ((302, "/login"), (404, ""), 0, ""), ((302, "/login"), (302, "/other/login"), 0, ""), ((401, ""), (302, "/login"), 0, "")] {
+        let (front, missing) = (answer(first.0, first.1), answer(rest.0, rest.1))
+        let site = vein.http.Site { fallback: missing.clone() }.with("/", front.clone())
+        for i in 0..open { site = site.page("/p$i", 200, "x ".repeat(i + 1)) }
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            o.fp_level = 3
+            let e = engine(o)?
+            e.profile.status = front.status
+            e.add(list(numbered(300)))
+            e.run()
+            assert e.stopped == "" && e.findings.len() == open && e.watch.strikes == 0 && e.options.fp_level == 3
+            assert (if e.refusal() is .Some(r) { r.login } else { "" }) == asks
+            if e.refusal() is .Some(r) { assert r.status == missing.status && r.asked == 300 && r.refused == 300 - open }
+            // Two control requests, and two made-up names for candidates.
+            if open == 0 { assert vein.http.Http.stats().requests <= 304 }
+            // Nothing was missed where nothing could be seen.
+            if open < 100 { assert e.missed("/p299") == asks.is_empty() }
+        }
+    }
+}
+
+test "a login behind a block at the start is still told" {
+    let site = vein.http.Site { fallback: html(401, "who are you"), block_from: 1, block_to: 150, block: html(403, "denied") }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        let e = engine(o)?
+        e.profile.status = 403
+        e.add(list(numbered(300)))
+        e.run()
+        let .Some(r) = e.refusal() else { assert false; return }
+        assert r.login == "401" && r.refused == 300 && r.asked == 300
+    }
+}
+
 test "a protected area is not a block" {
     let site = vein.http.Site {}
     for i in 0u64..200 { site = site.page("/p$i", 403, "no") }

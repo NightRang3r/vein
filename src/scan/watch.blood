@@ -57,8 +57,12 @@ struct Watch {
     held: Vec<Held> = []
     /// Requests refused like made-up names are. Lost ones, should that turn out to be a block.
     doubted: Vec<Job> = []
-    /// Requests a check let through, those included. While everything is in doubt that is all of them.
+    /// Requests for paths that were dealt with, those included.
     checked: u64 = 0
+    /// The login the latest control requests were sent to, and how many of those paths led to each.
+    front_login: str = ""
+    missing_login: str = ""
+    logins: Map<str, u64> = Map.new()
 }
 
 fn blocky(status: u64) -> bool { status == 403 || status == 406 || status == 429 || status == 503 }
@@ -68,6 +72,9 @@ fn sound(status: u64) -> bool { status != 0 && status < 500 && !blocky(status) }
 
 /// Whether everything was refused at the start, which a closed site and a block have in common.
 fn Watch.doubtful(w: Watch) -> bool { blocky(w.front) && blocky(w.missing) }
+
+/// The login that the front page and made-up names lead to alike, empty when there is none.
+fn Watch.login(w: Watch) -> str { if w.front_login == w.missing_login { w.front_login.clone() } else { "" } }
 
 /// Takes the latest control answers as normal. Answers what is wrong when they can only be a block.
 fn Watch.settle(mut w: Watch) -> str {
