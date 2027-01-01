@@ -1305,3 +1305,117 @@ test "a page in another case is the same one, and soon not asked for" {
         }
     }
 }
+
+/// A short list, a long one that waits in folders, and one of the user's own.
+priv fn three_lists() -> Vec<vein.wordlist.Source> {
+    [
+        vein.wordlist.Source { name: "short", ..list(["a", "b", "img", "quick"]) },
+        vein.wordlist.Source { name: "long", later: true, ..list(numbered(5000)) },
+        vein.wordlist.Source { name: "own", asked: true, ..list(["o${i}" for i in 0u64..50]) },
+    ]
+}
+
+/// How many words of each kind were asked for in a folder.
+priv fn asked_in(e: Engine, dir: str, start: str) -> u64 {
+    let n: u64 = 0
+    e.seen.for_each { p => if parent_of(p) == dir && is_number(vein.text.tail(p, std.num.min(p.len(), dir.len() + start.len()))) && p.starts_with("$dir$start") { n += 1 } }
+    n
+}
+
+test "long lists go on in a folder as far as findings pay for them" {
+    let site = vein.http.Site {}.with("/a", moved("/a/")).with("/b", moved("/b/")).with("/img", moved("/img/")).with("/img/x/", html(200, "pictures of x"))
+        .page("/b/quick", 200, "one").page("/b/p1999", 200, "two or so").page("/b/p4500", 200, "three, which nothing pays for").page("/a/p3", 200, "missed")
+    // Found by a link, which says nothing about guessing.
+    site = site.with("/quick", html(200, "<a href=\"/a/linked\">x</a><a href=\"/img/x/\">y</a>")).page("/a/linked", 200, "linked to")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.mutations = false
+        let e = engine(o)?
+        for s in three_lists() { e.add(s) }
+        e.run()
+        assert asked_in(e, "/a/", "p") == 0 && asked_in(e, "/a/", "o") == 50
+        assert asked_in(e, "/b/", "p") == 4000 && asked_in(e, "/b/", "o") == 50
+        // Below a folder for assets only the user's own list goes on.
+        assert asked_in(e, "/img/x/", "o") == 50 && !e.seen.contains("/img/x/quick")
+        assert e.progress.done == e.progress.total
+    }
+}
+
+test "the user's own list is whole below api paths too" {
+    let site = vein.http.Site {}.with("/api", json(200, "{}")).with("/api/x.php", html(200, "an odd one"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        let e = engine(o)?
+        e.add(vein.wordlist.Source { asked: true, ..list(["api", "x.php"]) })
+        e.add(vein.wordlist.Source { name: "stock", ..list(["y.php"]) })
+        e.run()
+        assert found(e) == ["/api", "/api/x.php"] && !e.seen.contains("/api/y.php")
+    }
+}
+
+test "the names a target uses are tried in its folders" {
+    for mutations in [true, false] {
+        let site = vein.http.Site {}.with("/a", moved("/a/")).with("/b", moved("/b/")).page("/b/falcons", 200, "birds of prey").page("/a/falcons", 200, "more of them, elsewhere").page("/a/p0", 200, "what that name does not pay for")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.recursive = true
+            o.mutations = mutations
+            let e = engine(o)?
+            e.profile.paths = ["/b/falcons", "/b/7", "/b/logo.png"]
+            for s in three_lists() { e.add(s) }
+            e.run()
+            assert found(e).contains("/a/falcons") == mutations && !found(e).contains("/a/p0") && e.paid.contains("/a/") == mutations
+            assert !e.seen.contains("/a/7") && !e.seen.contains("/a/logo.png")
+        }
+    }
+}
+
+test "folders next to several that gave nothing are left out" {
+    let site = vein.http.Site {}.with("/shop", moved("/shop/"))
+    for i in 0u64..40 { site = site.with("/shop/p$i", moved("/shop/p$i/")) }
+    for i in [0u64, 15, 25, 39] { site = site.page("/shop/p$i/quick", 200, "q ".repeat(i + 1)) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.recursive = true
+        o.mutations = false
+        o.window = 4
+        let e = engine(o)?
+        let own = vein.wordlist.Source { name: "own", asked: true, ..list(["mine"]) }
+        for s in [list(["shop"]), vein.wordlist.Source { name: "short", ..list(["quick"]) }, list(numbered(40)), own] { e.add(s) }
+        e.run()
+        let guessed: u64 = 0
+        let own: u64 = 0
+        for i in 0u64..40 {
+            if e.seen.contains("/shop/p$i/quick") && !e.paid.contains("/shop/p$i/") { guessed += 1 }
+            if e.seen.contains("/shop/p$i/mine") { own += 1 }
+        }
+        assert e.paid.len() > 1 && guessed == 20 && own == 40
+        assert e.progress.done == e.progress.total
+    }
+}
+
+test "a scan stopped inside a folder comes just as far when resumed" {
+    for steps in [5u64, 30, 300, 2500] {
+        let site = vein.http.Site {}.with("/b", moved("/b/")).page("/b/quick", 200, "one").page("/b/p1999", 200, "two or so").page("/b/p3998", 200, "three more words").page("/b/p3999", 200, "the fourth page of them").page("/b/p4999", 200, "the last one of all the pages")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.recursive = true
+            o.window = 8
+            let a = engine(o.clone())?
+            for s in three_lists() { a.add(s) }
+            for _ in 0..steps + 5050 { let _ = a.step() }
+            let s = a.saved()
+            vein.http.Http.clear()
+            let before = vein.http.Http.stats().requests
+            let b = engine(o)?
+            b.resume(s)
+            for s in three_lists() { b.add(s) }
+            b.run()
+            assert found(b) == ["/b", "/b/p1999", "/b/p3998", "/b/p3999", "/b/p4999", "/b/quick"]
+            assert asked_in(b, "/b/", "p") >= 5000
+            assert vein.http.Http.stats().requests - before < 5200 - steps
+        }
+    }
+}

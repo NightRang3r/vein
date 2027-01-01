@@ -32,6 +32,13 @@ const MAX_PAGE_WORDS: u64 = 500
 const MAX_RESOURCES: u64 = 100
 /// How often a made-up name is asked for again when it gets no proper answer.
 const MAX_TRIES: u64 = 3
+/// Words of the long lists that each finding in a folder pays for there.
+const WORDS_PER_FINDING: u64 = 2000
+/// Folders next to each other that may give nothing before the others are left out.
+const MAX_BARREN: u64 = 20
+/// Names from the target's own paths that are tried in each folder.
+const MAX_OWN_NAMES: u64 = 200
+const MAX_NAME: u64 = 30
 
 const QUIET_DIRS: [str; 17] = ["wp-includes", "images", "image", "img", "css", "js", "fonts", "font", "icons", "static", "assets", "media", "styles", "scripts", "node_modules", "_next", "_nuxt"]
 
@@ -57,6 +64,8 @@ struct Batch {
     /// Counts against the per-directory word limit.
     listed: bool = false
     enter: bool = false
+    /// Stock lists in a folder that may turn out not to be worth it.
+    guess: bool = false
 }
 
 struct Job {
@@ -148,6 +157,11 @@ pub struct Engine {
     priv listings: Set<str>
     priv indexed: u64
     priv page_words: Set<str>
+    /// By folder: lists that wait for findings there, findings of the other lists, and whether to
+    /// guess there.
+    priv waiting: Map<str, Vec<Batch>>
+    priv paid: Map<str, u64>
+    priv begun: Map<str, bool>
     /// From the run being resumed: hashes of finished paths, and findings already reported.
     priv done: Set<u64>
     priv known: Set<str>
@@ -160,7 +174,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [], recased: 0,
         errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), left: Set.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
-        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
+        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(), waiting: Map.new(), paid: Map.new(), begun: Map.new(),
         done: Set.new(), known: Set.new(),
     }
 }
@@ -246,11 +260,21 @@ priv fn Engine.next(mut e: Engine) -> Option<Job> {
             e.progress.done += b.words.len() - b.at
             continue
         }
+        if b.guess && !e.begun.contains(b.dir) {
+            e.batches.push_front(b.clone())
+            let _ = e.worth(b)
+            continue
+        }
+        if b.guess && b.at == 0 && !e.worth(b) {
+            e.progress.done += b.words.len()
+            continue
+        }
         let path = vein.wordlist.join(b.dir, b.words[b.at], b.absolute)
         b.at += 1
         e.progress.done += 1
         let first = e.seen.insert(e.fold(path)) && !(e.options.keep_session && ends_session(path)) && !e.options.excluded.covers(path)
-        let fresh = first && !e.done.contains(e.hash(path))
+        // A folder without an index is no finding, so only asking again leads a resumed scan into it.
+        let fresh = first && (b.enter || !e.done.contains(e.hash(path)))
         let job = Job { path, method: e.options.probe.methods[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops, origin: b.origin.clone(), enter: b.enter, listed: b.listed }
         if first && b.listed { e.spent.insert(b.dir.clone(), spent + 1) }
         e.batches.push_front(b)
@@ -933,6 +957,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     if again { return }
     if e.options.mutations && !quiet { e.mutate(job, f) }
     if !e.options.recursive { return }
+    e.pay(job)
     if is_dir_redirect(f.path, f.location) && !e.seen.contains(e.fold(f.location)) {
         e.jump(Batch { dir: "/", name: job.source.clone(), words: [f.location.clone()], absolute: true, depth: job.depth, hops: job.hops, enter: true })
         return
@@ -1163,6 +1188,100 @@ priv fn Engine.mutate(mut e: Engine, job: Job, f: Finding) {
     e.jump(Batch { dir: "/", name: "backup-of", words, absolute: true, depth: job.depth, hops: job.hops, origin: f.path.clone() })
 }
 
+/// Whether a folder lies below one for assets, where only the user's own lists are tried.
+priv fn Engine.below_assets(e: Engine, dir: str) -> bool {
+    vein.text.tail(parent_of(dir), e.target.base.len()).lower().split("/").any({ part => within_list(QUIET_DIRS, part) })
+}
+
+/// Queues lists in a folder. The long ones wait until something is found there.
+priv fn Engine.enter(mut e: Engine, job: Job, dir: str, sources: Vec<vein.wordlist.Source>) {
+    let quiet = e.below_assets(dir)
+    let first: Set<str> = Set.new()
+    for s in sources { if !s.later { for w in s.words { let _ = first.insert(w.clone()) } } }
+    let waiting: Vec<Batch> = []
+    for s in sources {
+        if s.words.is_empty() || (quiet && !s.asked) { continue }
+        let b = Batch { dir: dir.clone(), name: s.name.clone(), words: s.words.clone(), depth: job.depth + 1, hops: job.hops, listed: true, guess: !s.asked }
+        if s.later {
+            b.words.retain({ w => !first.contains(w) })
+            waiting.push(b)
+            continue
+        }
+        e.progress.total += b.words.len()
+        e.batches.push_back(b)
+    }
+    if waiting.is_empty() { return }
+    e.waiting.insert(dir.clone(), waiting)
+    e.grant(dir, e.paid.lookup(dir) ?? 0)
+}
+
+/// Queues as much of a folder's waiting lists as these findings pay for. Counts words and not
+/// requests, so a resumed scan comes just as far.
+priv fn Engine.grant(mut e: Engine, dir: str, findings: u64) {
+    let .Some(waiting) = e.waiting.remove(dir) else { return }
+    let left = findings * WORDS_PER_FINDING
+    let rest: Vec<Batch> = []
+    for b in waiting {
+        let n = std.num.min(left, b.words.len())
+        left -= n
+        if n > 0 {
+            e.progress.total += n
+            e.batches.push_back(Batch { words: b.words[..n].to_vec(), guess: false, ..b.clone() })
+        }
+        if n < b.words.len() { rest.push(Batch { words: b.words[n..].to_vec(), ..b.clone() }) }
+    }
+    if !rest.is_empty() { e.waiting.insert(dir.clone(), rest) }
+}
+
+/// Counts a finding for the folder it was guessed in, once with and without a slash. That a name from
+/// elsewhere on the target works says nothing about the lists, just that the folder isn't empty.
+priv fn Engine.pay(mut e: Engine, job: Job) {
+    if job.depth == 0 || (job.source != "words" && !e.sources.any({ s => s.name == job.source && !s.absolute && !s.rooted })) { return }
+    let twin = if job.path.ends_with("/") { vein.text.slice(job.path, 0, job.path.len() - 1) } else { "${job.path}/" }
+    if e.marks.any({ m => m.path == twin }) { return }
+    let dir = parent_of(job.path)
+    let worth = if job.source == "words" { 0 } else { 1 }
+    e.paid.insert(dir.clone(), (e.paid.lookup(dir) ?? 0) + worth)
+    e.grant(dir, worth)
+}
+
+/// Whether to guess in a folder at all: not when enough of those next to it gave nothing. The first
+/// time, the names that the target uses elsewhere are queued.
+priv fn Engine.worth(mut e: Engine, b: Batch) -> bool {
+    if e.begun.lookup(b.dir) is .Some(known) { return known }
+    let up = parent_of(b.dir)
+    let barren: u64 = 0
+    e.begun.for_each { dir, tried => if tried && parent_of(dir) == up && !e.paid.contains(dir) { barren += 1 } }
+    let worth = barren < MAX_BARREN
+    e.begun.insert(b.dir.clone(), worth)
+    if worth && e.options.adaptive && e.options.mutations && e.lists.only.is_empty() && !e.lists.exclude.contains("words") {
+        e.jump(Batch { dir: b.dir.clone(), name: "words", words: e.own_names(), depth: b.depth, hops: b.hops, listed: true })
+    }
+    worth
+}
+
+/// The names in the target's paths, those in most folders first.
+priv fn Engine.own_names(e: Engine) -> Vec<str> {
+    let paths = [m.path.clone() for m in e.marks if m.source != "backup-of" && m.source != "numbers"]
+    paths.append_cloned(e.profile.paths)
+    let counts: Map<str, u64> = Map.new()
+    let seen: Set<str> = Set.new()
+    for p in paths {
+        if vein.fingerprint.is_asset(p) || p.ends_with(".js") || !p.starts_with(e.target.base) { continue }
+        let at = vein.text.before(p, "?")
+        while at.len() > e.target.base.len() {
+            let name = name_of(at)
+            let fits = name.len() > 1 && name.len() <= MAX_NAME && !is_number(name) && !name.starts_with(".") && !name.contains("%")
+            at = parent_of(at)
+            if fits && seen.insert("$at$name") { counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1) }
+        }
+    }
+    let ranked: Vec<(str, u64)> = []
+    counts.for_each { name, n => ranked.push((name.clone(), n)) }
+    ranked.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    [r.0.clone() for r in ranked[..std.num.min(ranked.len(), MAX_OWN_NAMES)]]
+}
+
 /// Queues the lists again inside a directory that was found.
 priv fn Engine.descend(mut e: Engine, job: Job, dir: str) needs { vein.console.Console } {
     if job.depth >= e.options.depth || !dir.ends_with("/") || dir == e.target.base || !dir.starts_with(e.target.base) { return }
@@ -1172,12 +1291,12 @@ priv fn Engine.descend(mut e: Engine, job: Job, dir: str) needs { vein.console.C
         return
     }
     vein.console.verbose("Descending into $dir")
+    let lists: Vec<vein.wordlist.Source> = []
     for s in e.sources {
         if s.absolute || s.rooted || s.name == "host" || (s.api && !vein.wordlist.starts_api(dir)) { continue }
-        let words = if s.api { vein.wordlist.resources(s.words) } else { s.words.clone() }
-        e.progress.total += words.len()
-        e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words, depth: job.depth + 1, hops: job.hops, listed: true })
+        lists.push(vein.wordlist.Source { words: if s.api { vein.wordlist.resources(s.words) } else { s.words.clone() }, later: s.later && !(s.name == "api" && vein.wordlist.in_api(dir)), ..s.clone() })
     }
+    e.enter(job, dir, lists)
 }
 
 /// Continues below a path like `/api` that answers without a trailing slash. Such routes rarely have
@@ -1209,11 +1328,11 @@ priv fn Engine.branch(mut e: Engine, job: Job, f: Finding) needs { vein.console.
         }
     }
     sources.append_cloned(e.sources)
+    let lists: Vec<vein.wordlist.Source> = []
     for s in sources {
         if s.absolute || s.rooted || s.name == "host" || (s.api && !vein.wordlist.starts_api(dir)) { continue }
-        let words = if s.api { vein.wordlist.resources(s.words) } else if e.lists.only.is_empty() { vein.wordlist.route_words(s.words, dir) } else { s.words.clone() }
-        if words.is_empty() { continue }
-        e.progress.total += words.len()
-        e.batches.push_back(Batch { dir: dir.clone(), name: s.name.clone(), words, depth: job.depth + 1, hops: job.hops, listed: true })
+        let words = if s.api { vein.wordlist.resources(s.words) } else if s.asked { s.words.clone() } else { vein.wordlist.route_words(s.words, dir) }
+        lists.push(vein.wordlist.Source { words, later: s.later && !(s.name == "api" && vein.wordlist.in_api(dir)), ..s.clone() })
     }
+    e.enter(job, dir, lists)
 }

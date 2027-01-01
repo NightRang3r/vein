@@ -91,7 +91,7 @@ Hide what fits.
 
 | Flag | Does | Default |
 |---|---|---|
-| `-r`, `-recursive` | Scans the folders and API paths it finds too | |
+| `-r`, `-recursive` | Scans the folders and API paths it finds too, [with fewer words where nothing turns up](large-scans.md#recursion) | |
 | `-d`, `-depth` | How many levels down `-r` goes | 2 |
 | `-na`, `-no-adaptive` | Doesn't follow links or add words and lists on the way | |
 

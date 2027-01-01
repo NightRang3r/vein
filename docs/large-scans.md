@@ -25,9 +25,29 @@ Targets scanned side by side share `-trl` evenly: with 10 of them and the defaul
 
 ## Recursion
 
-`-r` scans every folder it finds, down to `-d` levels. That includes paths like `/api`, `/v2` or `/admin` that answer without a trailing slash. Below those only words that could be routes are tried, about 6,000 with all lists, without file names and backups. Below a single API resource like `/api/users` it's 50 common names.
+`-r` scans every folder it finds, down to `-d` levels. That includes paths like `/api`, `/v2` or `/admin` that answer without a trailing slash. Below those only words that could be routes are tried, without file names and backups. Below a single API resource like `/api/users` it's 50 common names.
 
-Lists written for one product, like WordPress, are only tried at its root. Your own `-w` lists are used as they are, and only below the first kind.
+To keep this affordable, a folder doesn't get everything that the root gets:
+
+1. First come up to 200 names that the target uses in its other paths.
+2. Then the short built-in lists, about 1,000 words.
+3. The SecLists files and the `api` list only go on where the short lists find something: each page that the lists find in a folder is worth 2,000 more words there. Below an API, its own lists don't wait.
+
+Some folders are left out:
+
+- folders for assets, like `/images/`, and everything below them
+- folders that list their files, which are read instead
+- the rest of the folders next to each other after 20 of them gave nothing, like hundreds of product pages
+
+Lists written for one product, like WordPress, are only tried at its root.
+
+Lists you name with `-w`, `-aw` or `-tw` are tried in full in every folder, also in the ones after those 20 and below asset folders, but not in the asset folder itself, in one that lists its files, or below a single API resource. So to have a long list everywhere, name it:
+
+```sh
+vein -u https://example.com -r -aw seclists/common.txt
+```
+
+`-na`, `-nm`, `-w` and `-ew words` turn off the names from other paths.
 
 ## Stop and continue
 

@@ -13,6 +13,10 @@ pub struct Source {
     pub stock: bool = false
     /// Words are routes of an API, so they are only tried again inside one.
     pub api: bool = false
+    /// The user named the list, so every folder gets all of it.
+    pub asked: bool = false
+    /// Long or far-fetched for a folder, so there it is only tried as far as findings pay for it.
+    pub later: bool = false
 }
 
 pub struct Options {
@@ -183,7 +187,7 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
         if reason.is_empty() || out.any({ s => s.name == name }) { continue }
         let words = expand(split_file(read_seclists(dir, file)).filter { w => !is_attack(w) && !(lists_product(file) && is_static(w)) }, extensions, false)
         let rooted = !ANYWHERE.any({ a => a == tag }) || file == "quickhits.txt"
-        if !words.is_empty() { out.push(Source { rooted, ..stock(name, reason, words) }) }
+        if !words.is_empty() { out.push(Source { rooted, later: true, ..stock(name, reason, words) }) }
     }
     let bare: Vec<str> = []
     for w in split_file(read_seclists(dir, "common.txt")) {
@@ -192,7 +196,7 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
     for page in PAGES {
         let (ext, tech) = page.clone()
         if bare.is_empty() || !extensions.contains(ext) || !serves(p, ext, tech) { continue }
-        out.push(stock("common.$ext", "target serves .$ext pages", ["$w.$ext" for w in bare]))
+        out.push(Source { later: true, ..stock("common.$ext", "target serves .$ext pages", ["$w.$ext" for w in bare]) })
     }
     out
 }
@@ -222,6 +226,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
     for name in asked {
         if name == "routes" { out.append_cloned(routes(t, p, "requested", o.mutations)) } else { out.push(named(name, o.seclists, extensions, explicit)?) }
     }
+    for i in 0..out.len() { if !out[i].absolute { out[i].asked = true } }
     if !o.only.is_empty() { return out }
 
     // Applications before the infrastructure under them, each most certain first.
@@ -238,6 +243,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
         // Two technologies may each have a list with the same file name.
         own.name = "${l.0}:${own.name}"
         own.stock = false
+        own.asked = true
         own.reason = "yours for ${p.techs[at].name}"
         auto.push(own)
     }
@@ -261,7 +267,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
                 continue
             }
             let reason = if e.name == "api" { api_signal(p, t.host) } else { "any target" }
-            if !reason.is_empty() { auto.push(stock(e.name, reason, split_builtin(e.text))) }
+            if !reason.is_empty() { auto.push(Source { later: e.name == "api", ..stock(e.name, reason, split_builtin(e.text)) }) }
         }
         if tier == .Exposure && o.mutations {
             let words = host_words(t.hostname(), p.cert_names)
@@ -313,7 +319,7 @@ priv fn promote(listed: Vec<Source>, o: Options) -> Vec<Source> {
             rest.push(s.clone())
             continue
         }
-        out.push(Source { reason: "found in earlier scans", words, ..s.clone() })
+        out.push(Source { reason: "found in earlier scans", words, later: false, ..s.clone() })
         let left: Vec<str> = []
         for w in s.words { if !chosen.contains((s.name.clone(), w.clone())) { left.push(w.clone()) } }
         if !left.is_empty() { rest.push(Source { words: left, ..s.clone() }) }

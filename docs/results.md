@@ -43,7 +43,7 @@ The last part names the list, or one of these:
 | `listing` | A directory listing shows it |
 | `numbers` | A number missing from a row of pages, or next to its ends |
 | `backup-of` | A copy next to something that exists |
-| `host`, `words` | Made from the host name, or from words on its pages |
+| `host`, `words` | Made from the host name, or from words on its pages and, with `-r`, names in its other paths |
 | `resource` | A common name below an API resource |
 | `ai` | A model proposed it |
 | `unchecked` | The target mentions it with a method vein didn't send |

@@ -236,3 +236,17 @@ test "words of the routes list found before go first" {
         assert got[at].words == ["api/carts"] && got[at].api && got[at + 1].name != "routes"
     }
 }
+
+test "only lists that the user named are tried whole in every folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/Discovery/Web-Content")?
+        std.sys.Fs.write("/s/Discovery/Web-Content/common.txt", std.bytes.of_str("about\nlogin\n"))?
+        std.sys.Fs.write("/own.txt", std.bytes.of_str("mine\n"))?
+        let t = vein.target.parse("https://acme.com")?
+        let got = plan(t, vein.fingerprint.Profile {}, Options { append: ["/own.txt", "backups"], seclists: "/s", proven: [("seclists/common.txt", "login")] })?
+        assert [s.name.clone() for s in got if s.asked] == ["own.txt", "backups"]
+        assert [s.name.clone() for s in got if s.later] == ["api", "seclists/common.txt"]
+        // What worked before doesn't wait.
+        assert got.any({ s => s.words == ["login"] && !s.later && !s.asked })
+    }
+}

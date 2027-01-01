@@ -31,7 +31,7 @@ The `routes` list holds 1,500 API routes seen on many websites. They are tried b
 
 Two kinds of entries are left out of the SecLists files that vein chooses: attacks like `..%5c../win.ini`, which name no page, and the images, fonts and scripts that a product ships with. Name the list with `-w` or `-aw` to have them all.
 
-`-mw 2000` stops after 2,000 listed words per folder. As the best come first, that cuts the least likely.
+`-mw 2000` stops after 2,000 listed words per folder. As the best come first, that cuts the least likely. With `-r`, [folders get less than the root](large-scans.md#recursion) anyway.
 
 ## Your own lists
 

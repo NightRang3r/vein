@@ -1325,6 +1325,30 @@ def interrupt_and_resume(vein):
     check(len(again) < len(early) / 2, f"{len(again)} of {len(early)} finished paths were requested again")
 
 
+@case
+def recursion_goes_on_where_it_pays(vein):
+    """-r tries the long lists only where something was found, own lists everywhere, and -resume comes as far"""
+    there = {**planted("empty/", "full/", "full/login", "full/swagger-resources", "img/x/"), "/": reply('<title>Home</title><a href="/img/x/">x</a><a href="/empty/">e</a><a href="/full/">f</a>')}
+    for stopped in (False, True):
+        vein.fresh()
+        with Site(there) as site:
+            flags = ["-u", site.url, "-rl", 1500 if stopped else 0, "-r", "-aw", vein.file("own.txt", "mine\n")]
+            first = vein.start(*flags)
+            if stopped:
+                while not site.asked("/full/login"):
+                    check(first.poll() is None and time.monotonic() < vein.deadline, "the scan ended before it could be stopped")
+                    time.sleep(0.01)
+                first.send_signal(signal.SIGINT)
+            got = vein.finish(first)
+            if stopped:
+                got.paths += vein.run(*flags, "-resume", next((vein.dir / "vein" / "resume").glob("*.txt"))).paths
+            check({"/empty/", "/full/", "/full/login", "/full/swagger-resources"} <= set(got.paths), f"findings: {got.paths}")
+            for folder in ("empty", "full", "img/x"):
+                check(site.asked(f"/{folder}/mine"), f"/{folder}/ did not get the user's own list")
+            check(site.asked("/empty/admin") and not site.asked("/empty/swagger-resources"), "the long lists were tried in an empty folder")
+            check(not site.asked("/img/x/admin"), "names were guessed below an asset folder")
+
+
 @slow
 def crash_and_resume(vein):
     """after a crash, -resume continues from the last save"""
