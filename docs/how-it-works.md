@@ -49,7 +49,7 @@ Hits are read again, and add to the scan:
 
 - links and script endpoints are followed
 - OpenAPI and Swagger descriptions, in JSON or YAML, are read for the paths they list
-- source maps are read for the routes in the site's original code. One that is cut at the 1 MiB vein reads of a response (`-rsr`) before its code ends is requested once more and read up to 16 MiB, for at most five maps per target
+- source maps are read for the routes in the site's original code. One that is cut at the 1 MiB vein reads of a response (`-rsr`) before its code ends is requested once more and read up to 16 MiB, for at most five maps per target. If that fails, it is tried once more later, and `-v` shows when it fails again
 - words a page uses are tried as paths
 - backup names are tried next to files, like `config.php.bak` and `config_old.php`
 - a newly recognized technology adds its lists, also in the folder where it was found

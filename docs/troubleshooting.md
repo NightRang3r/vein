@@ -22,6 +22,10 @@ vein slows down or waits by itself. If it keeps happening, start slower: `-rl 10
 
 The target refused nearly everything, so the scan can't tell what exists there. Run the command that vein prints with `-resume` later, more slowly (`-rl 5 -c 1`), from another address, or with your browser's cookies (`-H "Cookie: ..."`).
 
+### "wants a login for its front page" or "looks like a login"
+
+The target shows nothing without a login, so the scan can't tell what exists there. Start a new scan with one: `-H "Authorization: ..."` or your browser's `-H "Cookie: ..."`, and `-vc` so that nobody on the way can read it. Don't use `-resume` for this, since it skips paths that were already answered.
+
 ### Too many results that look alike
 
 - Hide them by status, size or words: `-fc 403`, `-fl 1234`, `-fwc 87`.

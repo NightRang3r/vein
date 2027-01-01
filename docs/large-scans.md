@@ -54,4 +54,6 @@ A target that is already rate limiting when the scan starts is waited for in the
 
 If a target refuses nearly everything to the end, vein says so, because an empty result then says nothing about what exists there. The progress is saved, and `-resume` asks for the refused paths again. Try it more slowly, from another address, or with your browser's cookies. A target that refuses them again counts as finished.
 
+A target that answers nearly everything with 401, or redirects it all to one login page, is named at the end as well. It counts as finished, and no progress is saved for it. Scan it again with a login: `-H "Authorization: ..."` or `-H "Cookie: ..."`, and `-vc` so that nobody on the way can read it.
+
 A block that answers with the target's usual not-found status can't be told apart.
