@@ -18,6 +18,10 @@
 
 vein slows down or waits by itself. If it keeps happening, start slower: `-rl 10 -c 2`.
 
+### "refused its front page and ... requests"
+
+The target refused nearly everything, so the scan can't tell what exists there. Run the command that vein prints with `-resume` later, more slowly (`-rl 5 -c 1`), from another address, or with your browser's cookies (`-H "Cookie: ..."`).
+
 ### Too many results that look alike
 
 - Hide them by status, size or words: `-fc 403`, `-fl 1234`, `-fwc 87`.

@@ -42,7 +42,7 @@ Finished paths are skipped, findings are read again so their links and technolog
 
 The progress is also saved every 30 seconds while a scan runs, so a crash or a power cut costs little. Results from the last seconds before a crash can show up twice.
 
-The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done.
+The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done, including a second try at targets that refused everything.
 
 ## When a target blocks you
 
@@ -50,6 +50,8 @@ When a target starts answering everything with the same odd status, vein asks fo
 
 The same happens when connections are dropped: after `-mhe` errors in a row (30), vein checks whether the host still answers, waits if it doesn't, and asks again for what got lost.
 
-A target that is already rate limiting when the scan starts is waited for in the same way. When it refuses its front page and made-up names alike from the start, vein warns and scans on, since some sites always answer like that. If the refusals end, it asks again for what they swallowed.
+A target that is already rate limiting when the scan starts is waited for in the same way. When it refuses its front page and made-up names alike from the start, vein warns and scans on, since some sites always answer like that. If the refusals end, it asks again for what they swallowed. It also fingerprints the target once more, since the first time it only saw the block page, and adds the paths and wordlists that turn up. `-nfp` and `-na` turn that off.
+
+If a target refuses nearly everything to the end, vein says so, because an empty result then says nothing about what exists there. The progress is saved, and `-resume` asks for the refused paths again. Try it more slowly, from another address, or with your browser's cookies. A target that refuses them again counts as finished.
 
 A block that answers with the target's usual not-found status can't be told apart.
