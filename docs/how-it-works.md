@@ -10,11 +10,15 @@ vein works in three steps: it finds out what the target runs, chooses paths that
 |---|---|
 | 1, passive | headers, cookies, HTML and its comments, script names, names on the certificate |
 | 2, active | favicon hash, error pages, `OPTIONS`, `robots.txt`, sitemaps, as XML or plain text (also up to 10 more that `robots.txt` or a sitemap index names), and product-specific probes, which must differ from the site's not-found page |
-| 3, behaviour (default) | whether `x.php` is refused differently from `x.aspx`, whether paths ignore case, and which endpoints linked scripts mention |
+| 3, behaviour (default) | whether `x.php` is refused differently from `x.aspx`, whether paths ignore case, and which endpoints linked scripts mention, also in up to 50 more scripts that these load later |
 
 vein's own signatures for 121 technologies and Wappalyzer's for about 7,700 run side by side. Independent evidence adds up to a confidence, and technologies from 50% up count. `-v` shows the evidence, and `-t` adds a technology you already know.
 
 vein has no browser. Wappalyzer's rules for JavaScript variables only see what inline scripts assign, and its rules on DOM properties and computed CSS are skipped.
+
+It does put together paths that scripts build from pieces: `` `/api/accounts/${id}/ledger` `` is tried as `/api/accounts` and `/api/accounts/1/ledger`, and constants like `const API = "/backend"` are filled in. Variables become `1`, or a UUID where they are named like one.
+
+Scripts that are only loaded later are found by the names that webpack, Vite and Next.js leave in the first ones. At most 50 are read per target, those named after admin, settings or an API first.
 
 Other hosts of the same domain that pages and scripts name, like the API behind a front end, are listed but never requested.
 
@@ -48,7 +52,7 @@ Many sites answer "200 OK" to anything. So whatever looks like a hit is compared
 
 Hits are read again, and add to the scan:
 
-- links and script endpoints are followed
+- links and script endpoints are followed, also those in scripts that are loaded later, within the same limit of 50. These scripts are not reported
 - OpenAPI and Swagger descriptions, in JSON or YAML, are read for the paths they list
 - source maps are read for the routes in the site's original code. One that is cut at the 1 MiB vein reads of a response (`-rsr`) before its code ends is requested once more and read up to 16 MiB, for at most five maps per target. If that fails, it is tried once more later, and `-v` shows when it fails again
 - files that list their folder are read for the names in them: git's index (`.git/index`), `.DS_Store` and the `.svn/entries` of old Subversion versions. Settings, backups and server-side pages are tried first, assets and third-party folders are left out, and nothing is downloaded from the repository itself
