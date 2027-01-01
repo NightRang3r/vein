@@ -36,6 +36,21 @@ pub fn split_file(text: str) -> Vec<str> {
     [encode(vein.text.before(l, "#").replace("\\", "/")) for l in vein.text.entries(text)]
 }
 
+/// Whether an entry attacks a page rather than naming one: `..%5c../win.ini`, `a?q=<script>` or `%2e/`.
+/// A firewall's refusal of those would look like a finding.
+pub fn is_attack(word: str) -> bool {
+    let plain = word.clone()
+    // Some are encoded twice.
+    for _ in 0u64..2 {
+        let once = ""
+        std.enc.push_percent_decode_lossy(mut once, plain)
+        plain = once
+    }
+    if plain.contains("<") || plain.contains("\0") { return true }
+    let path = vein.text.before(plain, "?").replace("\\", "/")
+    path.split("/").any({ part => part == "." || part == ".." }) || (path.contains("/") && path.trim_bytes({ b => b == '/' }).is_empty())
+}
+
 /// Replaces `%EXT%`. With `append`, extensionless words also get every extension.
 pub fn expand(words: Vec<str>, extensions: Vec<str>, append: bool) -> Vec<str> {
     let out: Vec<str> = []

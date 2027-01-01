@@ -104,16 +104,22 @@ test "words that could be routes" {
     assert in_api("/x/api/") && in_api("/v1/") && !in_api("/therapist/")
 }
 
+test "attacks in downloaded lists are left out" {
+    for w in ["..%5C..%5Cboot.ini", "%2f..%2f..%2fetc%2fpasswd", "cgi-bin/%2E%2E/x", "..%255c..%255cwinnt/cmd.exe?/c+dir", "./", "%2e/", "%5c/", "%2f/", "///", "?mod=<script>alert(1)</script>", "a?x=%3Cscript%3E", "ServerInfo.jsp%00", "examples/../manager/html"] { assert is_attack(w) }
+    for w in ["admin/", ".git/HEAD", "..;/manager", "etc/passwd", "javax.faces.resource.../WEB-INF/web.xml.jsf", "bin///querybuilder.feed", "a.php?x=../y", "caf%C3%A9", "", "100%", ".../x"] { assert !is_attack(w) }
+}
+
 test "product lists stay at the root" {
     let t = vein.target.parse("https://a.com")?
     provide { std.sys.MemFs } {
         for dir in ["/s", "/s/Discovery", "/s/Discovery/Web-Content", "/s/Discovery/Web-Content/CMS"] { std.sys.Fs.create_dir(dir)? }
         std.sys.write_text("/s/Discovery/Web-Content/common.txt", "admin\n")?
-        std.sys.write_text("/s/Discovery/Web-Content/CMS/wordpress.fuzz.txt", "wp-admin/x.php\n")?
+        std.sys.write_text("/s/Discovery/Web-Content/CMS/wordpress.fuzz.txt", "wp-admin/x.php\nwp-admin/x.js\nwp-includes/Logo.PNG\n%2e/\n")?
         let techs: Vec<vein.fingerprint.Tech> = [vein.fingerprint.Tech { id: "wordpress", name: "WordPress", category: "cms", confidence: 90 }]
         for s in plan(t, vein.fingerprint.Profile { techs }, Options { seclists: "/s" })? {
             let expected = s.name == "wordpress" || s.name == "seclists/CMS/wordpress.fuzz.txt"
             assert s.rooted == expected
+            if s.name.contains("fuzz") { assert s.words == ["wp-admin/x.php"] }
         }
     }
 }

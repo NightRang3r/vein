@@ -29,6 +29,8 @@ Where the target really serves `.aspx`, `.jsp`, `.asp` or `.cfm` pages, about 4,
 
 The `routes` list holds 1,500 API routes seen on many websites. They are tried below the folders where the target has its API, or else below `/api/`, and the first 500 also below `/api/v1/`. `-ew routes` leaves them out.
 
+Two kinds of entries are left out of the SecLists files that vein chooses: attacks like `..%5c../win.ini`, which name no page, and the images, fonts and scripts that a product ships with. Name the list with `-w` or `-aw` to have them all.
+
 `-mw 2000` stops after 2,000 listed words per folder. As the best come first, that cuts the least likely.
 
 ## Your own lists
@@ -42,7 +44,7 @@ The `routes` list holds 1,500 API routes seen on many websites. They are tried b
 | `-e php,bak` | Tries these extensions instead of the ones that fit the technology |
 | `-te java=jspx,jsf` | Adds extensions where the technology is found |
 
-Lists have one path per line, and `#` starts a comment. `%EXT%` stands for each extension. A name can also be a built-in list or any SecLists web list, which is downloaded when needed:
+Lists have one path per line, and `#` starts a comment. `%EXT%` stands for each extension. A name can also be a built-in list or any SecLists web list, which is downloaded when needed.:
 
 ```sh
 vein -u https://example.com -w my.txt,wordpress

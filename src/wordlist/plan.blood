@@ -158,6 +158,12 @@ priv fn read_seclists(dir: str, file: str) -> str needs { std.sys.Fs } {
 }
 
 /// SecLists files for the detected technologies.
+/// Whether a list has every file that a product ships with. AEM answers its API at `x.css`, too.
+priv fn lists_product(file: str) -> bool { (file.starts_with("CMS/") || file.starts_with("URLs/")) && !file.contains("AEM") }
+
+/// The icons, fonts and scripts of a product are the same everywhere, and would bury the rest.
+priv fn is_static(word: str) -> bool { vein.fingerprint.is_asset(word) || word.ends_with(".js") }
+
 priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensions: Vec<str>) -> Vec<Source> needs { std.sys.Fs } {
     let out: Vec<Source> = []
     let api = api_signal(p, host)
@@ -175,7 +181,7 @@ priv fn from_seclists(p: vein.fingerprint.Profile, host: str, dir: str, extensio
         }
         let name = "seclists/$file"
         if reason.is_empty() || out.any({ s => s.name == name }) { continue }
-        let words = expand(split_file(read_seclists(dir, file)), extensions, false)
+        let words = expand(split_file(read_seclists(dir, file)).filter { w => !is_attack(w) && !(lists_product(file) && is_static(w)) }, extensions, false)
         let rooted = !ANYWHERE.any({ a => a == tag }) || file == "quickhits.txt"
         if !words.is_empty() { out.push(Source { rooted, ..stock(name, reason, words) }) }
     }
