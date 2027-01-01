@@ -33,6 +33,9 @@ pub fn name_of(path: str) -> str {
     vein.text.before(name, "/")
 }
 
+/// The part of a path that made-up names replace: the query where there is one.
+pub fn varied(path: str) -> str { if path.contains("?") { vein.text.after(path, "?") } else { name_of(path) } }
+
 /// Servers treat names differently by how they look, so each look has its own baseline. The text
 /// holds `*` where a made-up name goes.
 pub fn look_of(path: str) -> str {
@@ -54,6 +57,16 @@ pub fn handler_look(path: str) -> str {
     ".*${vein.text.tail(name, dot).lower()}"
 }
 
+/// The name itself around a made-up rest, `api*` for `/api` and `ui*.js` for `/ui.js`, split at the
+/// `*`. A server that picks a handler by how a path starts picks the same one for both.
+pub fn start_look(path: str) -> (str, str) {
+    let name = name_of(path)
+    if name.is_empty() || path.contains("?") { return ("", "") }
+    let dot = name.rfind(".") ?? 0
+    let end = if dot == 0 { name.len() } else { dot }
+    (vein.text.slice(name, 0, end), "${vein.text.tail(name, end)}${if path.ends_with("/") { "/" } else { "" }}")
+}
+
 /// Stands for a made-up number in a look.
 const NUMBER: str = "9*"
 
@@ -73,8 +86,10 @@ fn digits(name: str, count: u64) -> str {
     out
 }
 
-pub fn shape_of(r: vein.http.Response, path: str, name: str) -> Shape {
-    let bare = if path.ends_with("/") && path.len() > 1 { vein.text.slice(path, 0, path.len() - 1) } else { path.clone() }
+pub fn shape_of(r: vein.http.Response, path: str) -> Shape {
+    let name = varied(path)
+    // A slash that ends a query, as in `?next=/`, is part of what gets reflected.
+    let bare = if path.ends_with("/") && path.len() > 1 && !path.contains("?") { vein.text.slice(path, 0, path.len() - 1) } else { path.clone() }
     let body = if bare.len() > 1 { r.body.replace(bare, "") } else { r.body.clone() }
     let cut = r.body.len() - body.len()
     let location = r.header("location")
@@ -129,4 +144,9 @@ pub fn Baseline.covers(b: Baseline, c: Shape) -> bool {
     let spread = gap(x.words, y.words) * 2 + x.words / 50 + 1
     let stretch = std.num.min(gap(x.length, y.length), MAX_GAP) * 2 + x.length / 50
     gap(c.words, x.words) <= spread && gap(c.length, x.length) <= stretch
+}
+
+/// Whether only the content type sets a response apart from what made-up names get here.
+pub fn Baseline.nearly(b: Baseline, c: Shape) -> bool {
+    !b.shapes.is_empty() && c.content_type != b.shapes[0].content_type && b.covers(Shape { content_type: b.shapes[0].content_type.clone(), ..c.clone() })
 }

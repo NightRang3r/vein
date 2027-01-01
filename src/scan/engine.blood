@@ -53,7 +53,6 @@ struct Job {
     origin: str = ""
     /// The baseline this request belongs to, empty for candidates.
     key: str = ""
-    name: str = ""
     control: Control = .None
     /// The directory behind a redirect: its lists wait until it's clear that it has no index.
     enter: bool = false
@@ -481,6 +480,23 @@ priv fn Engine.folder_look(e: Engine, job: Job, dir: str, shape: Shape) -> str {
     if e.accepted.any({ s => s.path != job.path && s.path.ends_with(ending) && alike(shape, s.shape) }) { "*$ending" } else { "" }
 }
 
+/// Some servers choose the content type by how a path starts, so their not-found page for `/api` is
+/// JSON and for made-up names HTML. For a candidate that differs from those in nothing else, this is
+/// the look that starts like it.
+priv fn Engine.type_look(e: Engine, job: Job, dir: str, shape: Shape) -> str {
+    let at = "${job.method} $dir"
+    let .Some(b) = e.baselines.lookup("$at${look_of(job.path)}") else { return "" }
+    let (start, rest) = start_look(job.path)
+    if start.is_empty() || !b.nearly(shape) { return "" }
+    // What `/api` was compared with usually covers `/api-docs` too: no need to ask again.
+    for i in 1..start.len() {
+        if !start.is_char_boundary(i) { continue }
+        let shorter = "${vein.text.slice(start, 0, i)}*$rest"
+        if e.baselines.lookup("$at$shorter") is .Some(known) && known.covers(shape) { return shorter }
+    }
+    "$start*$rest"
+}
+
 pub fn variant_look(path: str, origin: str, dir: str) -> str {
     let keep = dir.len()
     while keep < path.len() && keep < origin.len() && path.byte(keep) == origin.byte(keep) { keep += 1 }
@@ -503,7 +519,7 @@ pub fn variant_look(path: str, origin: str, dir: str) -> str {
 priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     let look = look_of(job.path)
     let dir = parent_of(job.path)
-    let shape = shape_of(r, job.path, name_of(job.path))
+    let shape = shape_of(r, job.path)
     // A wildcard that covers a parent directory usually covers this one: no need to ask again.
     let up = dir.clone()
     while true {
@@ -511,7 +527,7 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         if up == "/" || up.is_empty() { break }
         up = parent_of(up)
     }
-    let looks = [(dir.clone(), look.clone()), (dir.clone(), handler_look(job.path)), (dir.clone(), number_look(job.path)), (dir.clone(), e.prefix_look(job, dir, shape)), (parent_of(dir), e.folder_look(job, dir, shape))]
+    let looks = [(dir.clone(), look.clone()), (dir.clone(), handler_look(job.path)), (dir.clone(), number_look(job.path)), (dir.clone(), e.prefix_look(job, dir, shape)), (parent_of(dir), e.folder_look(job, dir, shape)), (dir.clone(), e.type_look(job, dir, shape))]
     for pair in looks {
         let (from, l) = pair.clone()
         if l.is_empty() { continue }
@@ -530,7 +546,7 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         let long = "${vein.fingerprint.random_name()}${vein.text.slice(short, 2, 9)}"
         let names: [str; 2] = if l.starts_with(NUMBER) { [digits(short, 6), digits(long, 8)] } else { [short, long] }
         for name in names {
-            e.send(Job { path: "$from${l.replace("*", name)}", method: job.method.clone(), source: "", depth: 0, hops: 0, key: key.clone(), name: name.clone() })
+            e.send(Job { path: "$from${l.replace("*", name)}", method: job.method.clone(), source: "", depth: 0, hops: 0, key: key.clone() })
         }
         return
     }
@@ -552,7 +568,7 @@ priv fn Engine.calibrated(mut e: Engine, job: Job, r: vein.http.Response) needs 
         return
     }
     let b = e.baselines.lookup(job.key) ?? Baseline { waiting: 1 }
-    if answered { b.shapes.push(shape_of(r, job.path, job.name)) }
+    if answered { b.shapes.push(shape_of(r, job.path)) }
     b.waiting -= 1
     let ready = b.waiting == 0
     // Some servers drop every request for a missing page, so what does get an answer still counts.
@@ -570,7 +586,7 @@ priv fn is_dir_redirect(path: str, location: str) -> bool { location == "$path/"
 priv fn Engine.repeated(mut e: Engine, f: Finding, r: vein.http.Response) -> bool needs { vein.console.Console } {
     // Described endpoints exist, however alike they refuse.
     if !e.options.calibrate || f.source == "openapi" || is_dir_redirect(f.path, f.location) { return false }
-    let s = shape_of(r, f.path, name_of(f.path))
+    let s = shape_of(r, f.path)
     let key = "${f.method}:${s.status}:${s.words}:${s.lines}:${s.length}:${s.location}"
     let count = (e.repeats.get(key) ?? 0) + 1
     e.repeats.insert(key, count)

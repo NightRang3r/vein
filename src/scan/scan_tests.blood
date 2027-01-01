@@ -138,6 +138,52 @@ test "short paths inside a catch-all page don't defeat calibration" {
     }
 }
 
+test "not-found pages whose type depends on how the path starts are dropped" {
+    assert start_look("/a/api/") == ("api", "/") && start_look("/ui.min.js") == ("ui.min", ".js") && start_look("/.env") == (".env", "") && start_look("/x?a=1") == ("", "")
+    let page = "<title>Oops</title>Sorry, {path} was not found here"
+    let site = vein.http.Site { fallback: html(200, page) }.with("/apis", json(200, "{\"routes\": 7}"))
+    site.starts.push(vein.http.Route { path: "/api", reply: json(200, page) })
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 1
+        let e = engine(o)?
+        e.add(list(["api", "api/", "apidocs/", "api-docs/", "api-docs", "api.js", "api/v1", "apis"]))
+        e.run()
+        assert found(e) == ["/apis"]
+        // Made-up names for `*`, `*/`, `*.js` and below `/api/`, and four more that start with `api`.
+        assert vein.http.Http.stats().requests <= 2 + 8 + 8 + 6
+    }
+}
+
+test "a real api next to not-found pages of its size is kept" {
+    // As long as the page that made-up names get, so only the type tells them apart.
+    let site = vein.http.Site { fallback: html(200, "nothing to see") }.with("/api", json(200, "{\"ok\": false }")).with("/v1/", json(200, "{\"v\": 1234567}"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.mutations = false
+        let e = engine(o)?
+        e.add(list(["api", "v1/", "x"]))
+        e.run()
+        assert found(e) == ["/api", "/v1/"]
+        // Two made-up names for each look, and two more for each of the findings.
+        assert vein.http.Http.stats().requests == 2 + 3 + 4 + 4
+    }
+}
+
+test "not-found pages that echo a query or only the name are dropped" {
+    let site = vein.http.Site { fallback: html(200, "<title>Oops</title>Sorry, {path} was not found here") }.with("/real.aspx?id=/", html(200, "an item"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["Login.aspx?ReturnUrl=/", "?a=1", "?next=/", "x/?b=/y/", "real.aspx?id=/"]))
+        e.run()
+        assert found(e) == ["/real.aspx?id=/"]
+    }
+    let a = shape_of(html(200, "no file admin.php here"), "/a/admin.php")
+    assert alike(a, shape_of(html(200, "no file vn123456789012.php here"), "/a/vn123456789012.php"))
+    let q = shape_of(html(200, "bad query ReturnUrl=/ here"), "/l?ReturnUrl=/")
+    assert alike(q, shape_of(html(200, "bad query vn123456789012=1 here"), "/l?vn123456789012=1"))
+}
+
 test "login walls and prefix routes" {
     let site = vein.http.Site { fallback: vein.http.Response { status: 302, headers: [vein.http.Header { name: "location", value: "/login?next={path}" }] } }
         .with("/login", html(200, "sign in"))
