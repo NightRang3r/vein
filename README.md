@@ -24,6 +24,7 @@ It is written in [Blood](https://blood-lang.org), with flags that feel familiar 
 - **Tells real from fake.** Every hit is compared with made-up names, so pages that answer "200 OK" to anything stay out.
 - **Notices blocks.** It pauses, slows down, and asks again for what a block swallowed.
 - **Never starts over.** Progress is saved while it runs, and `-resume` continues after Ctrl+C or a crash.
+- **Compared.** On five test applications it found more real pages than ffuf and feroxbuster. [The comparison](docs/comparison.md) has the numbers, and where it is weaker.
 - **Learns.** Words that worked in earlier scans go first in the next one. Nothing about your targets is stored.
 
 ## Install
@@ -75,6 +76,7 @@ Each result reads from left to right: address, status, size, type, title, and th
 | [AI](docs/ai.md) | How do I let a model propose paths, and what does it get to see? |
 | [Configuration](docs/configuration.md) | Where do my defaults, keys and signatures go? |
 | [Troubleshooting](docs/troubleshooting.md) | Why is it slow, blocked, or finding nothing? |
+| [Comparison](docs/comparison.md) | How does it do next to ffuf and feroxbuster? |
 | [Development](docs/development.md) | How is the code laid out and tested? |
 | [Brand](docs/brand.md) | Which logo and colors may I use, and how? |
 

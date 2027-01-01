@@ -20,5 +20,6 @@
 **Make it yours**
 
 - [Configuration](configuration.md): files, environment variables, own signatures
+- [Comparison](comparison.md): vein next to ffuf and feroxbuster
 - [Development](development.md): code layout and tests
 - [Brand](brand.md): logo, colors and how to use them
