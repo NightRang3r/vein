@@ -44,6 +44,8 @@ test "excluded paths cover what is below them, however it is written" {
     let x = Excluded.parse(["/admin/delete", "logout", "^/files/.*\\.pdf$"])?
     for p in ["/admin/delete", "/Admin/Delete/7", "/admin/delete.php", "/admin/%64elete", "/x/../admin/delete?id=1", "/a/LogOut", "/files/a/b.pdf"] { assert x.covers(p) }
     for p in ["/admin", "/admin/deleted", "/files/a.txt", "/"] { assert !x.covers(p) }
+    for p in ["/admin/delete?file=../../../etc/passwd", "/admin;x/delete", "/admin;a=1/delete;b?c", "/x/..;/admin/delete", "/a?do=Log%6Fut"] { assert x.covers(p) }
+    for p in ["/view?next=/admin/delete", "/admin;/list"] { assert !x.covers(p) }
     assert !Excluded {}.covers("/admin")
     assert (try Excluded.parse(["("])).is_err()
 }

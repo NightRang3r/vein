@@ -26,12 +26,17 @@ pub fn Excluded.parse(items: Vec<str>) -> Excluded fails { BadPattern } {
     out
 }
 
-/// The path as a server reads it, so `/admin/%64elete` and `/x/../admin` don't slip through.
-priv fn clean(path: str) -> str {
+priv fn decode(text: str) -> str {
     let decoded = ""
-    std.enc.push_percent_decode_lossy(mut decoded, path)
-    squash(decoded.lower())
+    std.enc.push_percent_decode_lossy(mut decoded, text)
+    decoded.lower()
 }
+
+/// The path as a server reads it, so `/admin/%64elete` and `/x/../admin` don't slip through.
+priv fn clean(path: str) -> str { squash(decode(path)) }
+
+/// Without `;name=value` after a segment, which Java servers drop: `/admin;x/delete`.
+priv fn without_parameters(path: str) -> str { std.text.join([vein.text.before(p, ";") for p in path.split("/")], "/") }
 
 pub fn Excluded.none() -> Excluded { Excluded {} }
 
@@ -40,12 +45,18 @@ pub fn Excluded.is_empty(x: Excluded) -> bool { x.paths.is_empty() && x.patterns
 /// `path` may carry a query.
 pub fn Excluded.covers(x: Excluded, path: str) -> bool {
     if x.is_empty() { return false }
-    let full = clean(path)
-    for p in x.paths {
-        if !full.starts_with(p) { continue }
-        if full.len() == p.len() { return true }
-        let next = full.byte(p.len())
-        if !(std.text.is_ascii_alnum(next) || next == '-' || next == '_') { return true }
+    // Dots in a query lead nowhere, so only the part before it is resolved.
+    let bare = vein.text.before(path, "?")
+    let query = decode(vein.text.tail(path, bare.len()))
+    for full in [clean(bare), clean(without_parameters(bare))] {
+        if x.paths.any({ p => is_below(full, p) }) || x.patterns.any({ m => regex.is_match(m, "$full$query") }) { return true }
     }
-    x.patterns.any({ m => regex.is_match(m, full) || regex.is_match(m, path) })
+    x.patterns.any({ m => regex.is_match(m, path) })
+}
+
+priv fn is_below(path: str, top: str) -> bool {
+    if !path.starts_with(top) { return false }
+    if path.len() == top.len() { return true }
+    let next = path.byte(top.len())
+    !(std.text.is_ascii_alnum(next) || next == '-' || next == '_')
 }
