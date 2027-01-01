@@ -1,15 +1,18 @@
 /// Turning options into what the slices take, and the commands that don't scan.
 namespace vein.app
 
-/// What most users of each browser sent in January 2027. The browsers themselves freeze the system
-/// versions, and Chrome all but its first number.
-const AGENTS: [str; 5] = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15",
+/// What most users of each browser send, `{v}` being the version. The browsers themselves freeze the
+/// system versions, and Chrome all but its first number. Nothing simple tells Safari's version.
+const AGENTS: [(str, str); 5] = [
+    ("chrome", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"),
+    ("chrome", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"),
+    ("chrome", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"),
+    ("firefox", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{v}.0) Gecko/20100101 Firefox/{v}.0"),
+    ("safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"),
 ]
+
+/// Seconds until a version nobody confirmed again counts as old.
+const AGENT_LIFE: u64 = 60 * 86_400
 
 /// A reason to stop before scanning, worded for the user.
 pub struct Halt { pub why: str }
@@ -109,11 +112,40 @@ pub fn excluded(o: vein.cli.Options) -> vein.target.Excluded fails { Halt } {
     }
 }
 
-pub fn http_config(o: vein.cli.Options, excluded: vein.target.Excluded) -> vein.http.Config needs { std.sys.Random } {
+/// The user agents whose version is current, or all of them when none is.
+pub fn agents(known: vein.library.Browsers, now: u64) -> Vec<str> needs { vein.console.Console } {
+    let all: Vec<str> = []
+    let current: Vec<str> = []
+    for a in AGENTS {
+        let b = match a.0 {
+            "chrome" => known.chrome,
+            "firefox" => known.firefox,
+            _ => vein.library.Browser { version: 0, seen: vein.library.BUILT_AT },
+        }
+        let text = a.1.replace("{v}", "${b.version}")
+        if now < b.seen + AGENT_LIFE { current.push(text.clone()) }
+        all.push(text)
+    }
+    if !current.is_empty() { return current }
+    vein.console.verbose("The browser versions vein knows are over two months old, which some firewalls distrust. Run vein -update-wordlists, or set -user-agent")
+    all
+}
+
+/// The user's own user agent, or that of a browser picked by chance.
+priv fn agent(o: vein.cli.Options, dir: str) -> str needs { vein.console.Console, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    if !o.user_agent.is_empty() { return o.user_agent.clone() }
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    let all = agents(vein.library.browsers(dir, now), now)
     let roll = std.sys.Random.bytes(1) ?? [0]
+    all[roll[0].to_u64() % all.len()].clone()
+}
+
+pub fn http_config(o: vein.cli.Options, dir: str, excluded: vein.target.Excluded) -> vein.http.Config needs {
+    vein.console.Console, std.sys.Random, std.sys.Fs, std.sys.Clock
+} {
     vein.http.Config {
         concurrency: o.concurrency, rate_limit: o.rate_limit, timeout_ms: o.timeout * 1000, retries: o.retries, max_body: o.max_body,
-        user_agent: if o.user_agent.is_empty() { AGENTS[roll[0].to_u64() % AGENTS.len()].clone() } else { o.user_agent.clone() },
+        user_agent: agent(o, dir),
         headers: o.headers.clone(), proxy: o.proxy.clone(), verify: o.verify_cert, excluded: excluded.clone(),
     }
 }

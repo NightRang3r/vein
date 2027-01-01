@@ -1,5 +1,5 @@
 /// Downloaded wordlists (SecLists) and signatures (Wappalyzer), installed on the first run and kept
-/// current like nuclei keeps its templates.
+/// current like nuclei keeps its templates. Browser versions come along.
 namespace vein.library
 
 const SECLISTS: str = "danielmiessler/SecLists"
@@ -23,9 +23,11 @@ priv fn api(url: str, method: str) -> vein.http.Request {
     vein.http.Request { url: url.clone(), method: method.clone(), headers: ["accept: */*"], lane: .Api, want_raw: true, timeout_ms: if method == "HEAD" { 8_000 } else { 120_000 } }
 }
 
-/// The newest release's tag. The web page's redirect says it without using up the API's hourly limit.
-priv fn latest(repo: str) -> str needs { vein.http.Http } fails { Failed } {
-    let r = vein.http.fetch(api("https://github.com/$repo/releases/latest", "HEAD"))
+/// The web page's redirect names the newest release without using up the API's hourly limit.
+priv fn latest(repo: str) -> vein.http.Request { api("https://github.com/$repo/releases/latest", "HEAD") }
+
+/// The newest release's tag.
+priv fn tag_of(repo: str, r: vein.http.Response) -> str fails { Failed } {
     if !r.ok() { fail failed("github.com: ${r.error}") }
     let tag = vein.text.after(r.header("location"), "/releases/tag/")
     if tag.contains("/") || !safe_path(tag) { fail failed("github.com did not name a release of $repo") }
@@ -144,8 +146,10 @@ priv fn update_wappalyzer(dir: str, tag: str, mut m: Manifest) needs { vein.http
 
 /// Installs or updates everything. `wanted` are the SecLists files vein knows how to choose.
 priv fn refresh(dir: str, wanted: Vec<str>, now: u64, mut m: Manifest) needs { vein.http.Http, vein.console.Console, std.sys.Fs } fails { Failed } {
-    let lists = latest(SECLISTS)?
-    let signatures = latest(WAPPALYZER)?
+    let news = vein.http.fetch_all([latest(SECLISTS), latest(WAPPALYZER), lookup(CHROME), lookup(FIREFOX)])
+    learn(dir, news[2], news[3], now)
+    let lists = tag_of(SECLISTS, news[0])?
+    let signatures = tag_of(WAPPALYZER, news[1])?
     if m.wappalyzer != signatures {
         let old = m.wappalyzer.clone()
         update_wappalyzer(dir, signatures, mut m)?

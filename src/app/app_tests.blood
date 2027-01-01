@@ -153,3 +153,17 @@ test "a scan remembers stock words unless told not to" {
         assert given(["-u", "a"])?.history && !given(["-nh"])?.history && !given(["-no-history"])?.history
     }
 }
+
+test "user agents carry the newest versions, and old ones drop out" {
+    let now = vein.library.BUILT_AT + AGENT_LIFE
+    let built = vein.library.BUILT
+    provide { vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        assert agents(built, now - 1).len() == AGENTS.len() && agents(built, now).len() == AGENTS.len()
+        let all = agents(vein.library.Browsers { chrome: vein.library.Browser { version: 163, seen: now }, ..built }, now)
+        assert all.len() == 3 && all.all({ a => a.contains(" Chrome/163.0.0.0 ") })
+        let all = agents(vein.library.Browsers { firefox: vein.library.Browser { version: 164, seen: now }, ..built }, now)
+        assert all == ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:164.0) Gecko/20100101 Firefox/164.0"]
+        assert http_config(given(["-ua", "mine"])?, "/lib", vein.target.Excluded.none()).user_agent == "mine"
+        assert http_config(given(["-u", "a"])?, "/lib", vein.target.Excluded.none()).user_agent.starts_with("Mozilla/5.0 (")
+    }
+}

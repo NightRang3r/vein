@@ -317,6 +317,24 @@ def headers_arrive(vein):
 
 
 @case
+def browser_versions(vein):
+    """the user agent has the browser versions learned last, and never anything else from that file"""
+    stored = vein.dir / "vein" / "library" / "browsers"
+    stored.parent.mkdir(parents=True)
+    now = int(time.time())
+    for text, versions in [
+        (f"chrome 160 {now}\nfirefox 163 {now}\n", r"Chrome/160\.0\.0\.0 |Firefox/163\.0$|Version/[\d.]+ Safari/"),
+        (f"chrome 160\r\nX-Evil: 1 {now}\nfirefox 9999 {now}\n", r"Chrome/1\d\d\.0\.0\.0 |Firefox/1\d\d\.0$|Version/[\d.]+ Safari/"),
+    ]:
+        stored.write_text(text)
+        with Site(planted("here")) as site:
+            vein.run("-u", site.url, *vein.plain(["here", *misses(5)]))
+            agents = {r.headers["User-Agent"] for r in site.log}
+            check(len(agents) == 1 and re.search(versions, *agents), f"user agents: {agents}")
+            check(not any("X-Evil" in r.headers for r in site.log), "a header was injected")
+
+
+@case
 def methods_without_body(vein):
     """POST and PUT without a body announce length 0, GET and HEAD nothing"""
     # Of different sizes, since the same answer to another method is left out.
