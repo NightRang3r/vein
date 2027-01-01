@@ -547,3 +547,38 @@ test "only paths this run asked for in vain are missed" {
         assert [p.clone() for p in numbered(10) if e.missed("/$p")] == ["p0", "p6", "p7"]
     }
 }
+
+priv fn typed(kind: str, body: str) -> vein.http.Response {
+    vein.http.Response { status: 200, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: kind.clone() }] }
+}
+
+test "routes in source maps are tried, whatever type the map has" {
+    let map = "{\"version\":3,\"sources\":[\"webpack:///./src/api.js\",\"webpack:///./node_modules/x/i.js\"],\"sourcesContent\":[\"make({ baseURL: '/api/v1' }); get('/users'); i = '/a.png'\",\"get('/noise')\"],\"mappings\":\"AAAA\"}"
+    for (kind, body) in [("application/json", map.clone()), ("application/octet-stream", map.clone()), ("text/plain", vein.text.before(map, "],\"mappings"))] {
+        let site = vein.http.Site {}.with("/app.js.map", typed(kind, body)).with("/api/v1/users", json(200, "[1]")).with("/noise", json(200, "no")).with("/a.png", json(200, "no")).with("/src/api.js", json(200, "no"))
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let e = engine(options()?)?
+            e.add(list(["app.js.map"]))
+            e.run()
+            assert found(e) == ["/api/v1/users", "/app.js.map"]
+            assert e.findings.any({ f => f.path == "/api/v1/users" && f.source == "sourcemap" })
+        }
+    }
+}
+
+test "source maps and links don't use up each other's limit" {
+    let routes = std.text.join(["'/route$i'" for i in 0u64..1500], ",")
+    let links = std.text.join(["<a href=/l$i>" for i in 0u64..600], "")
+    let site = vein.http.Site {}.with("/a.js.map", typed("application/json", "{\"sources\":[\"a.js\"],\"sourcesContent\":[\"$routes\"]}")).with("/links", html(200, links))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.mutations = false
+        for words in [["a.js.map", "links"], ["links", "a.js.map"]] {
+            let e = engine(o.clone())?
+            e.add(list(words.to_vec()))
+            e.run()
+            assert e.linked == MAX_LINKED && e.mapped == MAX_MAPPED
+            assert e.seen.contains("/route999") && !e.seen.contains("/route1000") && e.seen.contains("/l499") && !e.seen.contains("/l500")
+        }
+    }
+}

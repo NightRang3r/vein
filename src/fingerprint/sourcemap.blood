@@ -1,0 +1,91 @@
+/// Reading source maps for the original code they carry. It names routes that the minified script
+/// builds from pieces or that only other bundles use.
+namespace vein.fingerprint
+
+/// The index of the quote that closes a JSON string, or the end of a text that was cut inside it.
+priv fn string_end(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() && data[i] != '"' { i += if data[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i, data.len())
+}
+
+priv fn unescape(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        i += 1
+        if b != '\\' || i >= data.len() {
+            out.push_byte(b)
+            continue
+        }
+        let kind = data[i]
+        i += 1
+        if kind == 'n' {
+            out.push_byte('\n')
+        } else if kind == 't' || kind == 'r' || kind == 'b' || kind == 'f' {
+            out.push_byte(' ')
+        } else if kind == 'u' {
+            let end = std.num.min(i + 4, data.len())
+            let code: u64 = 0
+            while i < end && std.text.is_ascii_hexdigit(data[i]) {
+                let d = data[i]
+                code = code * 16 + (if d <= '9' { d - '0' } else { (d | 32) - 'a' + 10 }).to_u64()
+                i += 1
+            }
+            // No path holds a `*`, so a string with other letters is left out instead of misread.
+            out.push_byte(if code < 128 { code.to_u8() } else { '*' })
+        } else {
+            out.push_byte(kind)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Packages the site didn't write. Old webpack shortens `node_modules` to `~`.
+priv fn third_party(source: str) -> bool { source.contains("node_modules/") || source.contains("/~/") }
+
+/// The paths that the original code in a source map quotes, or nothing when the text isn't one.
+/// Real maps are often larger than the read limit, and a JSON parser refuses those, so this takes
+/// strings as they come and uses whatever arrived.
+pub fn mapped_paths(t: vein.target.Target, body: str) -> Vec<str> {
+    if !body.trim_start_view().starts_with("{") || !body.contains("\"sourcesContent\"") { return [] }
+    let data = std.bytes.of_str(body)
+    let sources: Vec<str> = []
+    let code: Vec<str> = []
+    let key = ""
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        i += 1
+        if b == '{' || b == '[' { depth += 1 }
+        if b == '}' || b == ']' {
+            if depth <= 1 { break }
+            depth -= 1
+        }
+        // A missing text is `null`, and still counts for the order.
+        if b == 'n' && depth == 2 && key == "sourcesContent" { code.push("") }
+        if b != '"' { continue }
+        let from = i
+        let end = string_end(data, from)
+        i = end + 1
+        if depth == 1 {
+            let next = body.skip_bytes(std.num.min(i, body.len()), { c => std.text.is_ascii_space(c) })
+            if next < data.len() && data[next] == ':' { key = if end - from <= 20 { unescape(data[from..end]) } else { "" } }
+        } else if depth == 2 && key == "sources" {
+            sources.push(unescape(data[from..end]))
+        } else if depth == 2 && key == "sourcesContent" {
+            code.push(unescape(data[from..end]))
+        }
+    }
+    // Read as one text, because the file that sets the API's base folder is rarely the one with the
+    // routes.
+    let own = ""
+    for n in 0..code.len() {
+        if n < sources.len() && third_party(sources[n]) { continue }
+        own.push(code[n])
+        own.push("\n")
+    }
+    script_paths(t, own)
+}

@@ -63,6 +63,27 @@ test "routes below the api folder a script names" {
     assert script_paths(t, "x='https://api.other.com/v2',c.get('/users')") == ["/users"]
 }
 
+test "source maps give up the paths in the site's own code" {
+    let t = vein.target.parse("https://app.acme.com")?
+    let map = "{\"version\":3,\"sources\":[\"webpack:///./src/api.js\",\"webpack:///./node_modules/x/i.js\",null,\"webpack:///./src/a.vue\"],\"sourcesContent\":[\"const c = make({ baseURL: '/api/v1' })\\n\",\"get('/noise/one')\",null,\"// don't\\nc.get(\\\"/users\\\")\\nc.get('\\u002Forders'); c.get('/caf\\u00e9')\"],\"mappings\":\"AAAA,'/no'\",\"names\":[\"'/no'\"]}"
+    assert mapped_paths(t, map) == ["/api/v1", "/users", "/orders", "/api/v1/users", "/api/v1/orders"]
+    // Cut in the last text, in the middle of an escape, and before any code.
+    assert mapped_paths(t, vein.text.before(map, "orders")) == ["/api/v1", "/users", "/api/v1/users"]
+    assert mapped_paths(t, vein.text.before(map, "\\u002F")) == ["/api/v1", "/users", "/api/v1/users"]
+    for end in 0..map.len() { let _ = mapped_paths(t, vein.text.slice(map, 0, end)) }
+}
+
+test "texts that only look like source maps are harmless" {
+    let t = vein.target.parse("https://a.com")?
+    for text in ["", "{", "\"sourcesContent\"", "{\"sourcesContent\"", "{\"sourcesContent\":", "{\"sourcesContent\":\"'/xy'\"}", "{\"sourcesContent\":[[\"'/xy'\"]]}", "{\"sourcesContent\":[\"\\", "{\"sourcesContent\":[\"\\u", "{\"sourcesContent\":[\"\\uZZ\u{e9}\\ud83d\"]}}}}]]", "var a = {\"sourcesContent\":[\"'/xy'\"]}"] {
+        assert mapped_paths(t, text).is_empty()
+    }
+    assert mapped_paths(t, "{\"sourcesContent\":${"[".repeat(200_000)}\"'/xy'\"").is_empty()
+    assert mapped_paths(t, "{\"sourcesContent\":[\"'/xy'\"]}") == ["/xy"]
+    let many = std.text.join(["'/page$i'" for i in 0u64..5000], ",")
+    assert mapped_paths(t, "{\"sources\":[\"a.js\"],\"sourcesContent\":[\"$many\"]}").len() == MAX_LINKS
+}
+
 test "robots and sitemap" {
     let t = vein.target.parse("https://a.com")?
     assert robots_paths(t, "User-agent: *\nDisallow: /admin/ # x\nDisallow: /search*q\nDisallow: /tmp/*.php$\nDisallow: /\n") == ["/admin/", "/tmp/"]

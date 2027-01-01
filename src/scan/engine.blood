@@ -4,6 +4,8 @@ namespace vein.scan
 /// How often one shape may repeat among findings before the rest are hidden.
 const REPEAT_LIMIT: u64 = 12
 const MAX_LINKED: u64 = 500
+/// Paths taken from source maps. Apart from the links, since one map can name hundreds.
+const MAX_MAPPED: u64 = 1000
 const MAX_HOPS: u64 = 2
 const MAX_MUTATED: u64 = 200
 /// Files and directories read out of directory listings.
@@ -88,6 +90,7 @@ pub struct Engine {
     priv accepted: Vec<Seen>
     priv errors: u64
     priv linked: u64
+    priv mapped: u64
     priv mutated: u64
     priv throttled: bool
     priv watch: Watch
@@ -116,7 +119,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         findings: [], progress: Progress {}, stopped: "", sources: [],
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
-        errors: 0, linked: 0, mutated: 0, throttled: false,
+        errors: 0, linked: 0, mapped: 0, mutated: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
@@ -610,7 +613,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     let index = f.status == 200 && vein.fingerprint.is_listing(page)
     if index && e.listings.insert(job.path.clone()) { vein.console.verbose("${f.url} is a directory listing") }
     // Scripts found through links are read for endpoints, not reported.
-    let quiet = job.source == "linked" && job.path.ends_with(".js")
+    let quiet = (job.source == "linked" || job.source == "sourcemap") && job.path.ends_with(".js")
     if !quiet && e.options.rules.shows(f, r) {
         if !e.known.contains("${f.method} ${f.path}") { Sink.found(e.target.host, f) }
         e.findings.push(f.clone())
@@ -708,9 +711,10 @@ priv fn Engine.learn(mut e: Engine, job: Job, whole: vein.fingerprint.Page, cont
 
 /// Queues what a finding links to.
 priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: Finding) needs { vein.console.Console } {
-    if job.hops >= MAX_HOPS || e.linked >= MAX_LINKED { return }
+    if job.hops >= MAX_HOPS { return }
     let paths: Vec<str> = []
     let described: Vec<str> = []
+    let mapped: Vec<str> = []
     if f.location.starts_with("/") { paths.push(f.location.clone()) }
     if page.status < 300 {
         for p in vein.fingerprint.html_links(e.target, page) { paths.push(p.clone()) }
@@ -723,6 +727,14 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
             }
             if !described.is_empty() { vein.console.info("${job.path} describes ${described.len()} new paths") }
         }
+        if !f.content_type.contains("html") {
+            for p in vein.fingerprint.mapped_paths(e.target, page.body) {
+                if vein.fingerprint.is_asset(p) || e.seen.contains(e.fold(p)) || e.mapped >= MAX_MAPPED { continue }
+                mapped.push(p.clone())
+                e.mapped += 1
+            }
+            if !mapped.is_empty() { vein.console.info("The source map ${vein.console.printable(job.path, 100)} names ${mapped.len()} new paths") }
+        }
     }
     let words: Vec<str> = []
     for p in paths {
@@ -730,6 +742,7 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
         vein.text.push_unique(mut words, p)
         e.linked += 1
     }
+    e.jump(Batch { dir: "/", name: "sourcemap", words: mapped, absolute: true, depth: job.depth, hops: job.hops + 1 })
     e.jump(Batch { dir: "/", name: "openapi", words: described, absolute: true, depth: job.depth, hops: job.hops + 1 })
     e.jump(Batch { dir: "/", name: "linked", words, absolute: true, depth: job.depth, hops: job.hops + 1 })
 }
