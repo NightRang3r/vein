@@ -76,6 +76,8 @@ The first run installs two things into `~/.config/vein/library`, about 15 MB:
 
 Later runs look for a new release once a day and download only what changed. Each file is checked against the hash in its release. Without a network, vein warns and uses what is installed or built in.
 
+The same daily check asks Google and Mozilla for the current versions of Chrome and Firefox, which go into the [user agent](requests.md#headers-cookies-and-logins). Nothing about your targets is sent. `-duc` skips this too.
+
 ```sh
 vein -uw                                     # update now
 vein -u https://example.com -duc             # no downloads, no update check

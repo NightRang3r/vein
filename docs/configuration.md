@@ -7,7 +7,7 @@ Everything lives in `~/.config/vein`, or `$XDG_CONFIG_HOME/vein` when that is se
 | `config.yaml` | your default flags |
 | `provider-config.yaml` | keys for [AI providers](ai.md), readable only by you |
 | `history.txt` | [words that worked](wordlists.md#learning-from-earlier-scans) in earlier scans |
-| `library/` | [downloaded](wordlists.md#downloads) wordlists and signatures |
+| `library/` | [downloaded](wordlists.md#downloads) wordlists and signatures, and current browser versions |
 | `resume/` | progress of scans that were [stopped](large-scans.md#stop-and-continue) |
 
 ## Default flags

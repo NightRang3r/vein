@@ -16,7 +16,7 @@ vein -u https://example.com -H "Cookie: session=abc" -vc -ep /admin/delete,logou
 
 `-ep` takes paths, which cover everything below them, and regexes. It holds for every request to the target, fingerprinting included, however the path is written: `/admin/%64elete` and `/admin;x/delete` are covered too.
 
-`-ua` sets the user agent. Without it, vein picks that of a current browser.
+`-ua` sets the user agent. Without it, vein picks that of a current browser for each run, and [keeps the versions up to date](wordlists.md#downloads). With `-duc` it uses the versions it learned last, or the built-in ones. `-v` tells when all of them are over two months old, which some firewalls distrust: run `vein -uw` or set `-ua`.
 
 ## Certificates
 
