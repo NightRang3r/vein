@@ -48,4 +48,6 @@ When a target starts answering everything with the same odd status, vein asks fo
 
 The same happens when connections are dropped: after `-mhe` errors in a row (30), vein checks whether the host still answers, waits if it doesn't, and asks again for what got lost.
 
+A target that is already rate limiting when the scan starts is waited for in the same way. When it refuses its front page and made-up names alike from the start, vein warns and scans on, since some sites always answer like that. If the refusals end, it asks again for what they swallowed.
+
 A block that answers with the target's usual not-found status can't be told apart.
