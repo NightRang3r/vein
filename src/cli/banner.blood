@@ -1,6 +1,6 @@
 namespace vein.cli
 
-pub const VERSION: str = "v0.3.1"
+pub const VERSION: str = "v0.3.2"
 
 /// The logo in half blocks, a V that holds a drop. `paint` takes a color and a text.
 pub fn banner(paint: (str, str) -> str) -> str {
