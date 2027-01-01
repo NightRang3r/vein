@@ -154,3 +154,27 @@ test "a robots.txt may name a sitemap of plain text" {
         assert !out.paths.contains("/wrong") && !out.paths.contains("/error") && out.paths.len() == MAX_SITEMAP_PATHS
     }
 }
+
+test "scripts that load later are read, and no more than a few" {
+    let sum = std.text.join(["$i:\"h$i\"" for i in 0u64..80], ",")
+    let site = vein.http.Site { fallback: html(404, "x", "gone") }
+        .with("/", html(200, "x", "<script src=\"/js/main.js\"></script>"))
+        .with("/js/main.js", js("r.u=e=>\"js/\"+({70:\"admin\"}[e]||e)+\".\"+{$sum}[e]+\".js\",r.p=\"/\",get('/first')"))
+        .with("/js/admin.h70.js", js("get(`/orders/$${id}/lines`);import(\"./main.js\")"))
+        .with("/js/3.h3.js", html(200, "x", "'/not-a-script'"))
+        .with("/js/48.h48.js", js("get('/forty-eight')")).with("/js/49.h49.js", js("get('/forty-nine')"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let t = vein.target.parse("https://a.test")?
+        let b = Board.new([])
+        let p = run(t, mut b, 3)
+        assert p.later.len() == MAX_LATER && p.later[0] == "/js/admin.h70.js"
+        assert p.paths.contains("/first") && p.paths.contains("/orders/1/lines") && p.paths.contains("/forty-eight")
+        assert !p.paths.contains("/forty-nine") && !p.paths.contains("/not-a-script")
+        // Another page of the target doesn't start over.
+        let sent = vein.http.Http.stats().requests
+        let .Some(page) = t.redirect("/", "/") else { assert false; return }
+        assert p.also(t, page, mut b, 3) == "" && p.later.len() == MAX_LATER
+        assert vein.http.Http.stats().requests < sent + MAX_LATER
+        assert run(t, mut b, 2).later.is_empty()
+    }
+}

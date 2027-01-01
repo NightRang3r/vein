@@ -19,6 +19,8 @@ pub struct Profile {
     /// Endpoints it mentions with a method that can change data, those on the target among the paths
     /// as well.
     pub calls: Vec<Call> = []
+    /// Scripts that were read for paths though no page names them, since others load them later.
+    pub later: Vec<str> = []
     /// What the front page talks about, most used first.
     pub words: Vec<str> = []
     /// Methods from the `Allow` header.
@@ -39,6 +41,8 @@ priv fn Profile.record(mut p: Profile, got: Vec<vein.http.Response>) {
 }
 
 const MAX_SCRIPTS: u64 = 15
+/// Scripts per target that are only loaded later. Large sites have hundreds.
+pub const MAX_LATER: u64 = 50
 const MAX_HOPS: u64 = 5
 
 /// Extensions whose handler shows in how a missing file is refused, with the technology that owns it.
@@ -234,13 +238,40 @@ priv fn read_well_known(t: vein.target.Target, mut out: Profile, mut b: Board) n
     }
 }
 
+/// Reads scripts for endpoints that others load later, and those that these load in turn.
+priv fn read_later(t: vein.target.Target, sources: Vec<str>, named: Vec<str>, mut out: Profile) needs { vein.http.Http } {
+    let waiting = named.clone()
+    while out.paths.len() < MAX_LINKS {
+        let next: Vec<str> = []
+        for p in telling_first(waiting) {
+            if out.later.len() < MAX_LATER && !sources.contains(p) && !out.later.contains(p) {
+                out.later.push(p.clone())
+                next.push(p.clone())
+            }
+        }
+        if next.is_empty() { return }
+        waiting = []
+        let got = vein.http.fetch_all([vein.http.Request.get(t.at(p)) for p in next])
+        out.record(got)
+        for i in 0..got.len() {
+            if !got[i].ok() || got[i].status != 200 || got[i].content_type() == "text/html" || out.paths.len() >= MAX_LINKS { continue }
+            absorb(mut out.paths, script_paths(t, got[i].body))
+            out.note(script_calls(t, next[i], got[i].body))
+            absorb(mut out.hosts, sibling_hosts(t, got[i].body))
+            waiting.append_cloned(later_scripts(t, next[i], got[i].body))
+        }
+    }
+}
+
 /// Reads linked scripts for endpoints and checks whether the file system cares about case.
 priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b: Board, missing: str) needs { vein.http.Http } {
     let sources: Vec<str> = []
+    let later: Vec<str> = []
     for s in front.scripts {
-        if t.resolve(front.path, s) is .Some(p) && sources.len() < MAX_SCRIPTS { vein.text.push_unique(mut sources, p) }
+        let .Some(p) = t.resolve(front.path, s) else { continue }
+        if sources.len() < MAX_SCRIPTS { vein.text.push_unique(mut sources, p) } else { later.push(p) }
     }
-    if sources.is_empty() { return }
+    later.append_cloned(later_scripts(t, front.path, front.body))
     let got = vein.http.fetch_all([vein.http.Request.get(t.at(p)) for p in sources])
     out.record(got)
     let sample: Option<u64> = .None
@@ -253,7 +284,9 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
         out.note(script_calls(t, sources[i], r.body))
         absorb(mut out.hosts, sibling_hosts(t, r.body))
         b.observe_script(r.body)
+        later.append_cloned(later_scripts(t, sources[i], r.body))
     }
+    read_later(t, sources, later, mut out)
     let .Some(i) = sample else { return }
     let cut = (sources[i].rfind("/") ?? 0) + 1
     let file = vein.text.tail(sources[i], cut)
@@ -268,23 +301,24 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
 
 /// Builds the target's profile. `level` 1 reads the front page, 2 adds probes, 3 adds scripts.
 pub fn run(t: vein.target.Target, mut b: Board, level: u64) -> Profile needs { vein.http.Http, std.sys.Random } {
-    run_from(t, t.base, mut b, level)
+    run_from(t, t.base, [], mut b, level)
 }
 
 /// Adds what another page shows to a profile, and answers why it couldn't be read. Paths only
 /// count when the page is on the target itself or names it, as a front end names its API.
 pub fn Profile.also(mut p: Profile, t: vein.target.Target, page: vein.target.Hop, mut b: Board, level: u64) -> str needs { vein.http.Http, std.sys.Random } {
-    let more = run_from(page.target, page.path, mut b, level)
+    let here = page.target.origin() == t.origin()
+    let more = run_from(page.target, page.path, if here { p.later.clone() } else { [] }, mut b, level)
     if !more.error.is_empty() { return more.error }
     p.techs = more.techs
     for w in more.words { vein.text.push_unique(mut p.words, w) }
-    let here = page.target.origin() == t.origin()
     if here || more.hosts.contains(t.hostname()) {
         absorb(mut p.paths, more.paths)
         // Seen from there, the target is the other host.
         p.note(if here { more.calls.clone() } else { [Call { by: page.target.at(c.by), host: "", ..c.clone() } for c in more.calls if c.host.is_empty() || c.host == t.host] })
     }
     if here {
+        p.later = more.later
         absorb(mut p.paths, [page.path.clone()])
         absorb(mut p.hosts, more.hosts)
         p.case_insensitive = p.case_insensitive || more.case_insensitive
@@ -292,8 +326,8 @@ pub fn Profile.also(mut p: Profile, t: vein.target.Target, page: vein.target.Hop
     ""
 }
 
-priv fn run_from(t: vein.target.Target, start: str, mut b: Board, level: u64) -> Profile needs { vein.http.Http, std.sys.Random } {
-    let out = Profile {}
+priv fn run_from(t: vein.target.Target, start: str, later: Vec<str>, mut b: Board, level: u64) -> Profile needs { vein.http.Http, std.sys.Random } {
+    let out = Profile { later: later.clone() }
     let front = read_front(t, start, mut b, mut out)
     if !out.error.is_empty() { return out }
     if front.status < 300 { out.words = page_words(front) }

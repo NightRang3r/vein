@@ -82,7 +82,7 @@ fn Mentions.read_text(mut m: Mentions, body: str) {
     while from < body.len() {
         let at = body.find_from("://", from) ?? body.len()
         if at == body.len() { return }
-        from = body.skip_bytes(at, { b => !is_gap(b) && b != '<' && b != '>' && b != '[' && b != ']' })
+        from = body.skip_bytes(at, { b => !is_break(b) && b != '<' && b != '>' && b != '[' && b != ']' })
         let end = body.rskip_bytes(from, { b => b == '.' || b == ':' || b == '!' || b == '?' })
         let scheme = if at >= 5 && vein.text.has_at(body, "https", at - 5) { "https" } else if at >= 4 && vein.text.has_at(body, "http", at - 4) { "http" } else { continue }
         if end > at { m.add("$scheme${vein.text.slice(body, at, end)}") }
@@ -99,8 +99,8 @@ fn Mentions.read_comment(mut m: Mentions, comment: str) {
     let taken = false
     let from: u64 = 0
     while from < comment.len() {
-        let at = comment.skip_bytes(from, is_gap)
-        let end = comment.skip_bytes(at, { b => !is_gap(b) })
+        let at = comment.skip_bytes(from, is_break)
+        let end = comment.skip_bytes(at, { b => !is_break(b) })
         from = end
         if at == end { return }
         let word = vein.text.before(vein.text.slice(comment, at, comment.rskip_bytes(end, { b => b == '.' || b == ':' || b == '!' || b == '?' })), "<")
@@ -114,7 +114,7 @@ fn Mentions.read_comment(mut m: Mentions, comment: str) {
     }
 }
 
-priv fn is_gap(b: u8) -> bool { std.text.is_ascii_space(b) || b == '"' || b == '\'' || b == '`' || b == '(' || b == ')' || b == ',' || b == ';' }
+priv fn is_break(b: u8) -> bool { std.text.is_ascii_space(b) || b == '"' || b == '\'' || b == '`' || b == '(' || b == ')' || b == ',' || b == ';' }
 
 fn Mentions.read_comments(mut m: Mentions, body: str) {
     let from: u64 = 0

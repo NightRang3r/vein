@@ -110,6 +110,7 @@ pub struct Engine {
     priv mapped: Set<str>
     /// Paths taken from what findings mention, by source.
     priv mentioned: Map<str, u64>
+    priv later: Set<str>
     /// Source maps to read again, whether one is under way, and how many there were. One at a time
     /// for their size, so they never wait in `redo`.
     priv cut_maps: std.VecDeque<Job>
@@ -151,7 +152,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         findings: [], progress: Progress {}, stopped: "", sources: [],
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
-        errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
+        errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
@@ -998,6 +999,7 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
             let calls = vein.fingerprint.page_calls(e.target, page)
             for c in calls { if c.host.is_empty() { paths.push(c.ask.clone()) } }
             e.note(calls)
+            e.read_later(job, page, f)
         }
         if vein.fingerprint.may_describe(job.path, f.content_type) {
             let d = vein.fingerprint.read_description(e.target, job.path, page.body)
@@ -1034,6 +1036,19 @@ priv fn Engine.read_mentions(mut e: Engine, job: Job, r: vein.http.Response) nee
     if !left.is_empty() { vein.console.info("${vein.console.printable(job.path, 100)} names ${words.len()} new paths") }
     e.mentioned.insert(name.clone(), count + words.len())
     e.jump(Batch { dir: "/", name, words, absolute: true, depth: job.depth, hops: job.hops + 1 })
+}
+
+/// Queues the scripts that one loads later. They count as parts of it, so they are no further away
+/// than it is. Those that the fingerprint has read would only repeat themselves.
+priv fn Engine.read_later(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: Finding) {
+    let hops = job.hops + if f.content_type.contains("html") { 1 } else { 0 }
+    if hops >= MAX_HOPS { return }
+    let words: Vec<str> = []
+    for p in vein.fingerprint.later_scripts(e.target, job.path, page.body) {
+        if e.profile.later.contains(p) || e.seen.contains(e.fold(p)) || e.profile.later.len() + e.later.len() >= vein.fingerprint.MAX_LATER { continue }
+        if e.later.insert(e.fold(p)) { words.push(p.clone()) }
+    }
+    e.jump(Batch { dir: "/", name: "linked", words, absolute: true, depth: job.depth, hops })
 }
 
 /// Queues the routes in a source map's code.

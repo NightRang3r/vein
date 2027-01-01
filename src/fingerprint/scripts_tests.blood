@@ -32,3 +32,75 @@ test "script paths made of constant pieces" {
         ("API='https://b.com/two';get(API+'/aa');e='/five';get(e+'/bb')", "/aa /five /bb"),
     ] { assert std.text.join(script_paths(t, script), " ") == paths }
 }
+
+/// What a webpack runtime, a template, a minified Vite entry and a build manifest look like.
+const SAMPLES: [str; 6] = [
+    "r.u=e=>\"static/js/\"+({12:\"admin\",40:\"billing\"}[e]||e)+\".\"+{12:\"a1b2c3\",40:\"d4e5f6\",7:\"0a\"}[e]+\".chunk.js\",r.miniCssF=e=>\"static/css/\"+e+\".\"+{12:\"ff\"}[e]+\".chunk.css\",r.p=\"/app/\"",
+    "o.u=e=>`js/$${({i:\"worker\"})[e]||e}.$${({0:\"45\",i:\"6c\"})[e]}.js`,o.p=\"/\"",
+    "d.u=e=>3842===e?\"static/chunks/3842-cc.js\":\"static/chunks/\"+(38===e?\"1a25\":e)+\".\"+({38:\"45\",\"b-c\":\"f7\"})[e]+\".js\",d.p=\"/_next/\"",
+    "const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=[\"assets/Dep-a1.js\",\"assets/x.css\",\"./near-b2.js\"])))=>i.map(i=>d[i]);import{a as b}from\"./vendor-c3.js\";t(()=>import(`./x-abc.js`),[]);import(\"./Settings-d4.js\");import \"react.js\"",
+    "self.__BUILD_MANIFEST=function(s,c){return{\"/\":[s,\"static/chunks/pages/index-1f.js\"],\"/admin/users\":[c,\"static/chunks/pages/admin/users-2e.js\"],\"/blog/[slug]\":[s],sortedPages:[\"/\",\"/_app\"]}}(\"static/chunks/77-3d.js\",\"\u{e9}\")",
+    "const API=\"/backend\";get(API+\"/\u{e9}\"+`/a$${b}/$${\"/c\"}`).concat('/d',id,\"/ee\")+'/users/{id}'+[\"/x\"]",
+]
+
+priv fn later(t: vein.target.Target, script: str, body: str) -> str { std.text.join(later_scripts(t, script, body), " ") }
+
+test "scripts that load later are found by their names" {
+    let t = vein.target.parse("https://a.com")?
+    assert later(t, "/js/main.js", SAMPLES[0]) == "/app/static/js/admin.a1b2c3.chunk.js /app/static/js/billing.d4e5f6.chunk.js /app/static/js/7.0a.chunk.js"
+    assert later(t, "/js/main.js", SAMPLES[1]) == "/js/0.45.js /js/worker.6c.js"
+    assert later(t, "/_next/static/chunks/webpack-1.js", SAMPLES[2]) == "/_next/static/chunks/3842-cc.js /_next/static/chunks/1a25.45.js /_next/static/chunks/b-c.f7.js"
+    assert later(t, "/app/assets/index.js", SAMPLES[3]) == "/app/assets/Settings-d4.js /app/assets/x-abc.js /app/assets/Dep-a1.js /app/assets/near-b2.js /app/assets/vendor-c3.js"
+    assert later(t, "/_next/static/b1/_buildManifest.js", SAMPLES[4]) == "/_next/static/chunks/pages/index-1f.js /_next/static/chunks/pages/admin/users-2e.js /_next/static/chunks/77-3d.js"
+    assert script_paths(t, SAMPLES[4]) == ["/admin/users", "/blog", "/_app"]
+    // As webpack 4 writes it, and with one hash for all.
+    assert later(t, "/m.js", "a.src=function(e){return i.p+\"\"+({1:\"one\"}[e]||e)+\"-\"+{1:\"aa\",2:\"bb\"}[e]+\".js\"}(e),i.p=\"/s/\"") == "/s/one-aa.js /s/2-bb.js"
+    assert later(t, "/-/m.js", "i.u=e=>(({36:\"Install\"}[e]||e)+\".\"+i.h()+\".js\"),i.h=()=>\"ed51\",i.p=\"auto\"") == "/-/Install.ed51.js"
+}
+
+test "where scripts that load later are" {
+    let t = vein.target.parse("https://a.com")?
+    let sum = "\"static/js/\"+{1:\"a\"}[e]+\".js\""
+    for (script, public, path) in [("/x/static/js/main.js", "", "/x/static/js/a.js"), ("/main.js", "", "/static/js/a.js"), ("/x/main.js", "r.p=\"\"", "/x/static/js/a.js"),
+        ("/x/main.js", "r.p=\"/\"", "/static/js/a.js"), ("/x/main.js", "r.p=\"https://A.com/y/\"", "/y/static/js/a.js"), ("/x/main.js", "r.p=\"https://cdn.b.com/\"", ""), ("/x/main.js", "r.p=\"//cdn.b.com/\"", "")] {
+        assert later(t, script, "$sum,$public") == path
+    }
+    for text in ["import(\"https://b.com/x.js\")", "import(\"//b.com/x.js\")", "import(\"x.js\")", "\"./x.js\"", "\"a\"+{1:\"b\"}[e]+\".css\"", "{1:\"b\"}[e]", "\"a\"+e+\".js\"", "\"a b\"+{1:\"b\"}[e]+\".js\"", "import(\"./m.js\")", "import(\"./x.mjs\")"] { assert later(t, "/m.js", text) == "" }
+}
+
+test "scripts worth reading come first" {
+    assert telling_first(["/vendor.js", "/capitalize.js", "/js/UserAdmin.js", "/capitalize.js", "/useApi-1.js", "/admin/b.js"]) == ["/js/UserAdmin.js", "/useApi-1.js", "/capitalize.js", "/admin/b.js", "/vendor.js"]
+}
+
+test "scripts cut anywhere are harmless" {
+    let t = vein.target.parse("https://a.com")?
+    for sample in SAMPLES {
+        let data = std.bytes.of_str(sample)
+        for from in [0u64, 9, 30] {
+            for end in from..data.len() {
+                let m = Miner {}
+                m.read(t, data[from..end])
+                for p in m.all() { assert p.starts_with("/") && vein.target.is_path(p) }
+                let c = Chunks {}
+                c.read(data[from..end])
+                let _ = later_scripts(t, "/m.js", std.text.from_utf8_lossy(data[from..end]))
+            }
+        }
+    }
+}
+
+test "hostile scripts take no time" {
+    let t = vein.target.parse("https://a.com")?
+    let m = Miner {}
+    m.read(t, [1u8, '\'', 1, '/', 'a', 'b', '\'', '`', '/', 'a', 'b', '/', 2, '`', 0xFF, '"', 0xC3, '"'])
+    assert !m.all().any({ p => !vein.target.is_path(p) })
+    for head in ["", "`", "'/aa/'+", "''.concat(", "r.u=e=>'a'+", "abc='/x';", "__vite__;["] {
+        for part in ["`", "'", "'+", "`$${", "$${", "}", "{", "(", "'/aa/'+", "'/aa/'+a+", "`/aa/$${`", "`$${a}", "{1:'", "{1:'a',", "{1:'a'}[e]+", "1:'a',", "a.", "a", " ", "/", "'/", "''.concat(", ".concat('/a',", "abc+'/a'", "abc='/aa';", ".p='", ".h=()=>'", "import('./", "'./a.js',", "\u{e9}", "'\u{e9}/$${", "1===e?'a':e+", "\\", "'/:a/"] {
+            let text = "$head${part.repeat(4_000)}"
+            assert script_paths(t, text).len() <= 20 && later_scripts(t, "/m.js", text).len() <= 20
+        }
+    }
+    let many = std.text.join(["$i:'n$i'" for i in 0u64..20_000], ",")
+    assert later_scripts(t, "/m.js", "'a'+{$many}[e]+'.js'").len() <= MAX_CHUNKS
+    assert script_paths(t, std.text.join(["get(`/p$i/$${id}/x`)" for i in 0u64..5000], ";")).len() <= MAX_LINKS
+}

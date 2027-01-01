@@ -4,12 +4,12 @@ namespace vein.fingerprint
 
 /// Paths taken from one such file.
 const MAX_LEFT: u64 = 1000
-const MAX_NAME: u64 = 512
+const MAX_LISTED_NAME: u64 = 512
 
 /// Folders with other people's code, which says nothing about the site.
 const FOREIGN: [str; 9] = ["node_modules", "bower_components", "jspm_packages", "vendor", "third_party", "site-packages", "wp-admin", "wp-includes", ".yarn"]
 
-const TELLING: [str; 14] = ["config", "setting", "secret", "credential", "passw", "backup", "dump", "database", "private", "token", "install", "debug", "phpinfo", ".env"]
+const TELLING_NAMES: [str; 14] = ["config", "setting", "secret", "credential", "passw", "backup", "dump", "database", "private", "token", "install", "debug", "phpinfo", ".env"]
 const TELLING_TYPES: [str; 42] = ["env", "sql", "sqlite", "sqlite3", "db", "mdb", "bak", "old", "orig", "save", "swp", "zip", "tar", "gz", "tgz", "rar", "7z", "conf", "cfg", "cnf", "ini", "inc", "yml", "yaml", "toml", "properties", "xml", "json", "log", "csv", "xls", "xlsx", "pem", "key", "pfx", "p12", "jks", "sh", "bash", "bat", "ps1", "tfstate"]
 const PAGE_TYPES: [str; 15] = ["php", "phtml", "asp", "aspx", "ashx", "asmx", "jsp", "jspx", "cfm", "cgi", "pl", "py", "rb", "do", "action"]
 
@@ -26,7 +26,7 @@ priv fn rank(name: str) -> u64 {
     let file = vein.text.tail(name, (name.rfind("/") ?? 0)).lower()
     let dot = file.rfind(".") ?? file.len()
     let kind = if dot < file.len() { vein.text.tail(file, dot + 1) } else { "" }
-    if TELLING.any({ w => file.contains(w) }) || TELLING_TYPES.any({ x => x == kind }) { 0 } else if PAGE_TYPES.any({ x => x == kind }) { 1 } else { 2 }
+    if TELLING_NAMES.any({ w => file.contains(w) }) || TELLING_TYPES.any({ x => x == kind }) { 0 } else if PAGE_TYPES.any({ x => x == kind }) { 1 } else { 2 }
 }
 
 struct Names {
@@ -38,7 +38,7 @@ struct Names {
 
 /// Takes a name as it is on the disk, in any encoding.
 fn Names.add(mut n: Names, name: [u8]) {
-    if name.is_empty() || name.len() > MAX_NAME { return }
+    if name.is_empty() || name.len() > MAX_LISTED_NAME { return }
     let text = std.text.from_utf8_lossy(name)
     let place = rank(text)
     if n.ranked[place].len() >= MAX_LEFT || text.split("/").any({ part => FOREIGN.any({ f => f == part }) }) { return }
@@ -126,7 +126,7 @@ fn Names.read_store(mut n: Names, data: [u8]) {
 fn Names.read_entries(mut n: Names, text: str) {
     let parts = text.split("\u{c}\n")
     for i in 1..parts.len() {
-        let lines = vein.text.slice(parts[i], 0, parts[i].floor_char_boundary(std.num.min(parts[i].len(), MAX_NAME + 8))).split("\n")
+        let lines = vein.text.slice(parts[i], 0, parts[i].floor_char_boundary(std.num.min(parts[i].len(), MAX_LISTED_NAME + 8))).split("\n")
         if lines.len() > 2 && (lines[1] == "file" || lines[1] == "dir") { n.add(lines[0]) }
     }
 }

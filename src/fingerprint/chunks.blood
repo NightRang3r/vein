@@ -1,0 +1,294 @@
+/// Scripts that a page loads later, by the names that webpack, Vite and Next.js leave in those it
+/// starts with.
+namespace vein.fingerprint
+
+const MAX_CHUNKS: u64 = 5000
+const MAX_PARTS: u64 = 12
+
+/// Names of scripts that likely hold the more telling routes.
+const TELLING: [str; 9] = ["admin", "internal", "settings", "manage", "dashboard", "config", "debug", "console", "buildmanifest"]
+
+/// Unlike `capitalize`.
+const API_SCRIPT: [str; 6] = ["/api", "-api", "_api", ".api", "Api", "API"]
+
+/// And of those that hardly ever have any.
+const DULL: [str; 6] = ["highlight", "language", "locale", "i18n", "polyfill", "vendor"]
+
+/// Scripts in the order they are worth reading, each once.
+pub fn telling_first(scripts: Vec<str>) -> Vec<str> {
+    let first: Vec<str> = []
+    let rest: Vec<str> = []
+    let last: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for s in scripts {
+        if !seen.insert(s.clone()) { continue }
+        let file = vein.text.tail(s, s.rfind("/") ?? 0)
+        let name = file.lower()
+        if TELLING.any({ w => name.contains(w) }) || API_SCRIPT.any({ w => file.contains(w) }) { first.push(s.clone()) } else if DULL.any({ w => name.contains(w) }) { last.push(s.clone()) } else { rest.push(s.clone()) }
+    }
+    first.append_cloned(rest)
+    first.append_cloned(last)
+    first
+}
+
+/// One of the pieces of a chunk's name: a text, the chunk's id, or what an object holds for the id.
+@derive(Copy, Eq)
+enum PartKind { Text, Id, Names }
+
+struct Part {
+    kind: PartKind
+    from: u64 = 0
+    to: u64 = 0
+    names: Map<str, str> = Map.new()
+    /// Whether ids that aren't among the names stand for themselves.
+    or_id: bool = false
+}
+
+/// Reads through a script once, keeping the sum it is in: `"js/" + ({1: "a"}[e] || e) + ".js"`.
+struct Chunks {
+    parts: Vec<Part> = []
+    /// Whether a `+` came last.
+    open: bool = false
+    vite: bool = false
+    /// Where the hash stands that webpack's `r.h()` answers, if the names have that one.
+    hash_from: u64 = 0
+    hash_to: u64 = 0
+    /// Names below the public path, files next to the script, and what those need in turn.
+    named: Vec<str> = []
+    near: Vec<str> = []
+    needed: Vec<str> = []
+}
+
+fn Chunks.push(mut c: Chunks, move p: Part) {
+    if !c.open { c.parts.clear() }
+    c.open = false
+    // Too long for a file name.
+    if c.parts.len() >= MAX_PARTS { c.parts.clear() }
+    c.parts.push(p)
+}
+
+/// Ends a sum, and notes the names if it makes those of scripts.
+fn Chunks.finish(mut c: Chunks, data: [u8]) {
+    let parts = std.mem.take(mut c.parts)
+    c.open = false
+    let n = parts.len()
+    if n < 2 || parts[n - 1].kind != .Text { return }
+    // The one that has every chunk, which is the one with their hashes.
+    let all = n
+    for i in 0..n { if parts[i].kind == .Names && (all == n || !parts[i].or_id) { all = i } }
+    if all == n || !std.text.from_utf8_lossy(data[parts[n - 1].from..parts[n - 1].to]).ends_with(".js") { return }
+    for id in parts[all].names.keys_view() {
+        let name = ""
+        for p in parts {
+            match p.kind {
+                .Text => name.push(std.text.from_utf8_lossy(data[p.from..p.to])),
+                .Id => name.push(id),
+                .Names => if p.names.get_view(id) is .Some(known) { name.push(known) } else { name.push(if p.or_id { id } else { " " }) },
+            }
+        }
+        if c.named.len() < MAX_CHUNKS && !name.contains(" ") { c.named.push(name) }
+    }
+}
+
+priv fn word_end(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() && (is_word(data[i]) || data[i] == '.') { i += 1 }
+    i
+}
+
+/// A key or a value, as where it starts and ends, and where to go on.
+priv fn token(data: [u8], at: u64) -> Option<(u64, u64, u64)> {
+    if at >= data.len() { return .None }
+    if is_quote(data[at]) {
+        let .Some(end) = closing(data, at) else { return .None }
+        return .Some((at + 1, end, end + 1))
+    }
+    let end = word_end(data, at)
+    if end == at || end - at > MAX_NAME { .None } else { .Some((at, end, end)) }
+}
+
+/// Reads `{1: "a", 2: "b"}[e]` into `names`. Answers how far it got, and whether that was all.
+priv fn read_names(data: [u8], at: u64, mut names: Map<str, str>) -> (u64, bool) {
+    let i = at + 1
+    while true {
+        i = skip_space(data, i)
+        if stands_at(data, i, "}") && !names.is_empty() { break }
+        let .Some(key) = token(data, i) else { return (i, false) }
+        let colon = skip_space(data, key.2)
+        if !stands_at(data, colon, ":") { return (colon, false) }
+        let from = skip_space(data, colon + 1)
+        if from >= data.len() || !is_quote(data[from]) { return (from, false) }
+        let .Some(value) = token(data, from) else { return (from, false) }
+        if names.len() >= MAX_CHUNKS { return (from, false) }
+        names.insert(std.text.from_utf8_lossy(data[key.0..key.1]), std.text.from_utf8_lossy(data[value.0..value.1]))
+        i = skip_space(data, value.2)
+        if stands_at(data, i, ",") { i += 1 } else if !stands_at(data, i, "}") { return (i, false) }
+    }
+    i = skip_space(data, i + 1)
+    while stands_at(data, i, ")") { i += 1 }
+    if !stands_at(data, i, "[") { return (i, false) }
+    let end = word_end(data, i + 1)
+    if end > i + 1 && stands_at(data, end, "]") { (end + 1, true) } else { (end, false) }
+}
+
+/// Reads `7 === e ? "name" : e`, which is how a single name is written.
+priv fn read_choice(data: [u8], at: u64) -> Option<(Part, u64)> {
+    let .Some(key) = token(data, at) else { return .None }
+    let i = skip_space(data, key.2)
+    if !stands_at(data, i, "==") { return .None }
+    i = skip_space(data, i + if stands_at(data, i, "===") { 3 } else { 2 })
+    let .Some(id) = token(data, i) else { return .None }
+    i = skip_space(data, id.2)
+    if !stands_at(data, i, "?") { return .None }
+    i = skip_space(data, i + 1)
+    if i >= data.len() || !is_quote(data[i]) { return .None }
+    let .Some(value) = token(data, i) else { return .None }
+    i = skip_space(data, value.2)
+    if !stands_at(data, i, ":") { return .None }
+    i = skip_space(data, i + 1)
+    let .Some(other) = token(data, i) else { return .None }
+    let names: Map<str, str> = Map.new()
+    names.insert(std.text.from_utf8_lossy(data[key.0..key.1]), std.text.from_utf8_lossy(data[value.0..value.1]))
+    if std.text.from_utf8_lossy(data[id.0..id.1]) != std.text.from_utf8_lossy(data[other.0..other.1]) { return .None }
+    .Some((Part { kind: .Names, names, or_id: true }, other.2))
+}
+
+/// Notes a quoted name that is whole, when what stands around it says that it is a script's.
+fn Chunks.whole(mut c: Chunks, data: [u8], at: u64, end: u64) {
+    if end < at + 5 || !stands_at(data, end - 3, ".js") { return }
+    let before = skip_space_back(data, at)
+    let imported = ["import(", "import", "from"].any({ w => before >= w.len() && stands_at(data, before - w.len(), w) })
+    let listed = c.vite && before > 0 && (data[before - 1] == '[' || data[before - 1] == ',')
+    if !imported && !listed && !stands_at(data, at + 1, "static/") { return }
+    let name = std.text.from_utf8_lossy(data[at + 1..end])
+    if c.near.len() + c.needed.len() + c.named.len() >= MAX_CHUNKS { return }
+    if imported {
+        // `import "react.js"` names a package.
+        if name.starts_with(".") || name.starts_with("/") || name.contains("://") { c.near.push(name) }
+    } else if listed {
+        c.needed.push(name)
+    } else {
+        c.named.push(name)
+    }
+}
+
+fn Chunks.read(mut c: Chunks, data: [u8]) {
+    let i: u64 = 0
+    let in_template = false
+    while i < data.len() {
+        let b = data[i]
+        if b == '+' {
+            c.open = true
+            i += 1
+        } else if b == '`' || b == '}' && in_template {
+            // A piece of a template, up to its next value or its end.
+            let starts = b == '`'
+            let end = i + 1
+            while end < data.len() && end - i <= MAX_QUOTED && data[end] != '`' && data[end] != '\n' && !stands_at(data, end, "$${") { end += 1 }
+            in_template = stands_at(data, end, "$${")
+            let ends = stands_at(data, end, "`")
+            if !starts { c.open = true }
+            c.push(Part { kind: .Text, from: i + 1, to: end })
+            if ends && starts { c.whole(data, i, end) }
+            if ends && !starts { c.finish(data) }
+            c.open = in_template
+            i = if in_template { end + 2 } else if ends { end + 1 } else { end }
+        } else if is_quote(b) || std.text.is_ascii_digit(b) {
+            if c.open && read_choice(data, i) is .Some((part, next)) {
+                c.push(part)
+                i = next
+                continue
+            }
+            let .Some(text) = token(data, i) else {
+                c.finish(data)
+                i = std.num.max(i + 1, word_end(data, i))
+                continue
+            }
+            c.push(Part { kind: .Text, from: text.0, to: text.1 })
+            if is_quote(b) { c.whole(data, i, text.1) }
+            i = text.2
+        } else if is_word(b) {
+            let end = word_end(data, i)
+            if end - i < 30 && std.text.from_utf8_lossy(data[i..end]).starts_with("__vite__") { c.vite = true }
+            let property = end - i > 2 && data[end - 2] == '.'
+            if property && data[end - 1] == 'p' {
+                // The public path, which goes in front of every name.
+                c.push(Part { kind: .Text })
+            } else if property && data[end - 1] == 'h' && c.hash_to > 0 {
+                c.push(Part { kind: .Text, from: c.hash_from, to: c.hash_to })
+            } else if data[i..end].any({ b => b == '.' }) {
+                c.finish(data)
+            } else {
+                c.push(Part { kind: .Id })
+            }
+            i = end
+        } else if b == '{' {
+            let names: Map<str, str> = Map.new()
+            let (end, whole) = read_names(data, i, mut names)
+            if whole {
+                let next = skip_space(data, end)
+                while stands_at(data, next, ")") { next += 1 }
+                let or_id = stands_at(data, next, "||")
+                c.push(Part { kind: .Names, names, or_id })
+                i = if or_id { word_end(data, next + 2) } else { end }
+            } else {
+                c.finish(data)
+                // A string that stopped it is read again, for what else it may be.
+                i = std.num.max(i + 1, end)
+            }
+        } else {
+            if b != '(' && b != ')' && !std.text.is_ascii_space(b) { c.finish(data) }
+            i += 1
+        }
+    }
+    c.finish(data)
+}
+
+/// Where the text is in `r.h = () => "ab12"`.
+priv fn build_hash(body: str) -> (u64, u64) {
+    let at = (body.find(".h=()=>") ?? body.len()) + 7
+    if at >= body.len() || !is_quote(body.byte(at)) { return (0, 0) }
+    if closing(body, at) is .Some(end) { (at + 1, end) } else { (0, 0) }
+}
+
+/// webpack's public path: `r.p = "/app/"`.
+priv fn public_path(body: str) -> str {
+    let from: u64 = 0
+    while from < body.len() {
+        let at = (body.find_from(".p=", from) ?? body.len()) + 3
+        if at >= body.len() { break }
+        from = at
+        if !is_quote(body.byte(at)) { continue }
+        let .Some(end) = closing(body, at) else { continue }
+        let path = vein.text.slice(body, at + 1, end)
+        if path.ends_with("/") && vein.target.is_path(path) { return path }
+    }
+    ""
+}
+
+/// Where a name like `static/js/2.js` hangs. Without a full public path, a folder that the script
+/// itself lies in shows that.
+priv fn place(script: str, public: str, name: str) -> str {
+    let path = "$public$name"
+    if path.starts_with("/") || path.contains("://") || path.starts_with(".") { return path }
+    let folder = "/${vein.text.before(path, "/")}/"
+    let at = script.find(folder) ?? script.len()
+    if path.contains("/") && at < script.len() { "${vein.text.slice(script, 0, at)}/$path" } else { path }
+}
+
+/// The scripts on this origin that one loads later, or that the inline scripts of a page do.
+pub fn later_scripts(t: vein.target.Target, script: str, body: str) -> Vec<str> {
+    let (hash_from, hash_to) = build_hash(body)
+    let c = Chunks { hash_from, hash_to }
+    c.read(body)
+    let public = if c.named.is_empty() { "" } else { public_path(body) }
+    let all = std.mem.take(mut c.near)
+    for name in c.named { all.push(place(script, public, name)) }
+    for name in c.needed { all.push(place(script, "", name)) }
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for name in all {
+        if t.resolve(script, name) is .Some(path) && path != script && path.ends_with(".js") && seen.insert(path.clone()) { out.push(path) }
+    }
+    telling_first(out)
+}

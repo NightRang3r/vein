@@ -1264,3 +1264,26 @@ test "a stopped scan lists every unchecked endpoint once over both runs" {
         }
     }
 }
+
+test "scripts that load later are read for routes, not reported and not read twice" {
+    let sum = std.text.join(["$i:\"h$i\"" for i in 0u64..80], ",")
+    let site = vein.http.Site {}
+        .with("/app", html(200, "<script src=\"/js/main.js\"></script>"))
+        .with("/js/main.js", typed("text/javascript", "r.u=e=>\"js/\"+({70:\"admin\"}[e]||e)+\".\"+{$sum}[e]+\".js\",r.p=\"/\""))
+        .with("/js/admin.h70.js", typed("text/javascript", "import(\"./deep.js\");get(`/orders/$${id}/lines`)"))
+        .with("/js/deep.js", typed("text/javascript", "get('/deep')"))
+        .page("/orders/1/lines", 200, "lines").page("/deep", 200, "past the limit")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        for (adaptive, had) in [(true, false), (true, true), (false, false)] {
+            let o = options()?
+            o.adaptive = adaptive
+            let e = engine(move o)?
+            if had { e.profile.later = ["/js/admin.h70.js"] }
+            e.add(list(["app"]))
+            e.run()
+            assert found(e) == if had || !adaptive { ["/app"] } else { ["/app", "/orders/1/lines"] }
+            assert e.later.len() + e.profile.later.len() == if adaptive { vein.fingerprint.MAX_LATER } else { 0 }
+            assert e.seen.contains("/js/admin.h70.js") == (adaptive && !had)
+        }
+    }
+}

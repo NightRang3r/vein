@@ -666,6 +666,54 @@ def paths_in_comments(vein):
 
 
 @case
+def routes_in_scripts(vein):
+    """routes that scripts put together, and scripts they load later, lead to findings"""
+    def script(text):
+        return reply(text, kind="text/javascript")
+    there = {
+        **planted("api/accounts/1/ledger", "api/import", "backend/users", "orders/1/lines", "billing", "deep", "admin/users"),
+        "/app": reply('<title>App</title><script src="/static/js/main.js"></script><script src="/assets/index.js"></script><script src="/_next/static/b1/_buildManifest.js"></script>'),
+        "/static/js/main.js": script('const API="/backend";get(API+"/users");get(`/api/accounts/${id}/ledger`);get("/api/"+"import");'
+                                     'r.u=e=>"static/js/"+({12:"admin",40:"billing"}[e]||e)+"."+{12:"a1b2",40:"c3d4",41:"e5f6"}[e]+".chunk.js",r.p="/"'),
+        "/static/js/admin.a1b2.chunk.js": script('get("/orders/"+e.id+"/lines")'),
+        "/static/js/billing.c3d4.chunk.js": script('get("/billing")'),
+        "/assets/index.js": script('const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/Deep-x1.js","assets/x.css"])))=>i.map(i=>d[i]);t(()=>import("./Page-y2.js"))'),
+        "/assets/Page-y2.js": script('t(()=>import("./Deep-x1.js"))'),
+        "/assets/Deep-x1.js": script('get("/deep")'),
+        "/_next/static/b1/_buildManifest.js": script('self.__BUILD_MANIFEST={"/admin/users":["static/chunks/pages/users-3f.js"],sortedPages:["/_app"]}'),
+    }
+    later = ["/static/js/admin.a1b2.chunk.js", "/static/js/billing.c3d4.chunk.js", "/static/js/41.e5f6.chunk.js", "/assets/Page-y2.js", "/assets/Deep-x1.js", "/_next/static/chunks/pages/users-3f.js"]
+    found = {"/api/accounts/1/ledger", "/api/import", "/backend/users", "/orders/1/lines", "/billing", "/deep", "/admin/users"}
+    # Read while fingerprinting, and when the page only turns up in the scan.
+    for front, words, flags in [(there["/app"], [], []), (reply("<title>Home</title>"), ["app"], []), (reply("<title>Home</title>"), ["app"], ["-nfp"])]:
+        with Site({**there, "/": front}) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", *flags, *vein.words([*words, *misses(20)]))
+            same(set(got.paths), found | {f"/{w}" for w in words}, "findings")
+            same([len(site.asked(p)) for p in later], [1] * len(later), "requests for each script")
+    with Site(there) as site:
+        got = vein.run("-u", site.url, "-rl", 0, "-nm", "-ep", "/static/js/admin", *vein.words(["app", *misses(20)]))
+        same(set(got.paths), found - {"/orders/1/lines"} | {"/app"}, "findings with -ep")
+        check(not site.asked(later[0]), "an excluded script was requested")
+    with Site(there) as site:
+        got = vein.run("-u", site.url, "-rl", 0, "-nm", "-na", *vein.words(["app", *misses(20)]))
+        same(got.paths, {"/app"}, "findings with -na")
+        check(not any(site.asked(p) for p in later), "-na read scripts")
+
+
+@case
+def many_scripts(vein):
+    """of hundreds of scripts that load later, 50 are read, the telling ones first"""
+    names = ",".join(f'{i}:"{i:04x}"' for i in range(400))
+    main = reply('r.u=e=>"js/"+({399:"internal"}[e]||e)+"."+{' + names + '}[e]+".js",r.p="/"', kind="text/javascript")
+    for front, words in [(reply('<script src="/main.js"></script>'), []), (reply("home"), ["app"])]:
+        with Site({"/": front, "/app": reply('<title>App</title><script src="/main.js"></script>'), "/main.js": main}) as site:
+            vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words([*words, *misses(20)]))
+            asked = [r.path for r in site.log if re.fullmatch(r"/js/\w+\.[0-9a-f]{4}\.js", r.path)]
+            same(len(asked), 50, "scripts")
+            check("/js/internal.018f.js" in asked, "the telling one was left out")
+
+
+@case
 def wrong_lengths(vein):
     """a wrong Content-Length spoils only its own request, which is tried again"""
     once = iter([reply("half", length=400)])
