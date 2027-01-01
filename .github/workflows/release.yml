@@ -15,16 +15,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag matches the version in the code
         run: grep -q "\"${GITHUB_REF_NAME}\"" src/cli/banner.blood
       - uses: ./.github/actions/blood
+      - run: blood check
       - run: blood test
       - run: blood build -o vein
         env:
           BLOOD_CPU: ${{ matrix.name == 'linux-arm64' && 'generic' || '' }}
+      - run: python3 tests/live.py ./vein
       - run: tar czf "vein-${GITHUB_REF_NAME#v}-${{ matrix.name }}.tar.gz" vein README.md LICENSE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: vein-*.tar.gz
@@ -35,7 +37,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: sha256sum vein-*.tar.gz > SHA256SUMS.txt
