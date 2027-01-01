@@ -40,6 +40,8 @@ pub struct Response {
     pub truncated: bool = false
     /// Empty on success.
     pub error: str = ""
+    /// Whether the certificate is what failed, so nothing was sent.
+    pub unverified: bool = false
     pub ip: str = ""
     pub protocol: str = ""
     pub elapsed_ms: u64 = 0

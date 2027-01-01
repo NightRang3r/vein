@@ -10,6 +10,8 @@ pub struct Config {
     pub user_agent: str = "vein"
     pub headers: Vec<str> = []
     pub proxy: str = ""
+    /// Whether targets have to show a valid certificate. A proxy never has to.
+    pub verify: bool = false
     /// Never requested from the target, whoever asks.
     pub excluded: vein.target.Excluded = vein.target.Excluded.none()
 }
@@ -55,6 +57,8 @@ const INFO_LENGTH_T: u32 = 0x60000F
 const INFO_TOTAL_TIME_T: u32 = 0x600032
 
 const CURLE_WRITE_ERROR: u64 = 23
+const CURLE_PEER_FAILED_VERIFICATION: u64 = 60
+const CURLE_SSL_CACERT_BADFILE: u64 = 77
 
 priv struct Slot {
     easy: u64
@@ -151,8 +155,8 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
     setopt(h, OPT_CONNECTTIMEOUT_MS, timeout)
     let lines = req.headers.clone()
     if target {
-        setopt(h, OPT_SSL_VERIFYPEER, 0)
-        setopt(h, OPT_SSL_VERIFYHOST, 0)
+        setopt(h, OPT_SSL_VERIFYPEER, if s.config.verify { 1 } else { 0 })
+        setopt(h, OPT_SSL_VERIFYHOST, if s.config.verify { 2 } else { 0 })
         setopt_str(h, OPT_USERAGENT, s.config.user_agent)
         if !s.config.proxy.is_empty() {
             setopt_str(h, OPT_PROXY, s.config.proxy)
@@ -241,6 +245,12 @@ priv fn read_cert(h: u64, scratch: u64) -> Vec<str> needs { Curl, Mem } {
     out
 }
 
+/// What went wrong, worded for the user.
+priv fn failure(code: u64, lane: Lane) -> str needs { Curl, Mem } {
+    if code != CURLE_PEER_FAILED_VERIFICATION { return read_cstr(Curl.easy_strerror(code.to_i32())) }
+    "its certificate is not trusted, expired or for another host${if lane == .Target { ", leave out -verify-cert to scan it anyway" } else { "" }}"
+}
+
 priv fn finish(mut s: State, at: u64, code: u64) -> Response needs { Curl, Mem } {
     let h = s.slots[at].easy
     let sink = s.slots[at].sink
@@ -264,7 +274,8 @@ priv fn finish(mut s: State, at: u64, code: u64) -> Response needs { Curl, Mem }
         raw: if req.want_raw { bytes[head_len..].to_vec() } else { [] },
         length,
         truncated,
-        error: if failed { read_cstr(Curl.easy_strerror(code.to_i32())) } else { "" },
+        error: if failed { failure(code, req.lane) } else { "" },
+        unverified: code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE,
         ip: read_cstr(getinfo(h, INFO_PRIMARY_IP, s.scratch)),
         protocol: protocol_name(getinfo(h, INFO_HTTP_VERSION, s.scratch)),
         elapsed_ms: getinfo(h, INFO_TOTAL_TIME_T, s.scratch) / 1000,

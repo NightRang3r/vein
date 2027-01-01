@@ -41,13 +41,14 @@ const MAX_REDIRECTS: u64 = 10
 
 /// The target a scan should use: `https` over `http` when the user didn't say, then wherever the
 /// front page redirects. Without `anywhere` that is limited to the same site, and never from `https`
-/// the user asked for down to `http`.
+/// the user asked for down to `http`. Nor does a bad certificate lead to `http`, where anyone on the
+/// way could read the headers.
 pub fn settle(given: vein.target.Target, anywhere: bool, own_headers: bool) -> vein.target.Target needs { vein.http.Http, vein.console.Console } {
     let open = given.scheme.is_empty()
     let t = if open { given.with_scheme("https") } else { given.clone() }
     let path = t.base.clone()
     let r = vein.http.fetch(vein.http.Request.get(t.at(path)))
-    if !r.ok() && open {
+    if !r.ok() && open && !r.unverified {
         t = given.with_scheme("http")
         r = vein.http.fetch(vein.http.Request.get(t.at(path)))
     }

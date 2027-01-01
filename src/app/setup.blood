@@ -112,7 +112,7 @@ pub fn http_config(o: vein.cli.Options, excluded: vein.target.Excluded) -> vein.
     vein.http.Config {
         concurrency: o.concurrency, rate_limit: o.rate_limit, timeout_ms: o.timeout * 1000, retries: o.retries, max_body: o.max_body,
         user_agent: if o.user_agent.is_empty() { AGENTS[roll[0].to_u64() % AGENTS.len()].clone() } else { o.user_agent.clone() },
-        headers: o.headers.clone(), proxy: o.proxy.clone(), excluded: excluded.clone(),
+        headers: o.headers.clone(), proxy: o.proxy.clone(), verify: o.verify_cert, excluded: excluded.clone(),
     }
 }
 

@@ -22,6 +22,8 @@ pub struct Ledger {
     /// How far the targets being scanned have come, by root.
     priv running: Map<str, vein.scan.Saved> = Map.new()
     priv announced: bool = false
+    /// Whether the user knows that certificates go unchecked.
+    priv warned: bool = false
     pub total: u64 = 0
     priv taken: Set<str> = Set.new()
     /// Why the run can't go on, empty when it can.
@@ -74,14 +76,30 @@ fn Ledger.settle(mut l: Ledger, root: str, saved: Option<vein.scan.Saved>) {
     if saved is .Some(s) { l.progress.stopped.push(s.clone()) } else { l.progress.finished.push(root.clone()) }
 }
 
+/// Whether a session is about to go to a host nobody checked. Only true once per run.
+fn Ledger.exposes(mut l: Ledger, o: vein.cli.Options, scheme: str) -> bool {
+    if l.warned || o.verify_cert || scheme == "http" || !carries_session(o.headers) { return false }
+    l.warned = true
+    true
+}
+
+priv fn warn_exposed(m: Mission, ledger: Mutex<Ledger>, scheme: str) needs { vein.console.Console } {
+    if ledger.with({ mut l => l.exposes(m.plan.options, scheme) }) {
+        vein.console.warn("Your -header values carry a session, and certificates are not verified, so someone on the way could read it. Use -verify-cert to check them")
+    }
+}
+
 priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) needs {
     vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, vein.http.Pace, std.sys.Fs, std.sys.Random, std.sys.Clock
 } {
     let config = m.http.clone()
     let output = m.plan.options.output.clone()
     provide { vein.console.Console.Tagged(if m.tagged { given.host.clone() } else { "" }), vein.http.Http.Live(move config), vein.report.Sink.Live(m.report, move output) } {
+        // A target without a scheme is tried over https first, and plain http may lead there.
+        warn_exposed(m, ledger, given.scheme)
         let t = settle(given, m.plan.options.follow, !m.plan.options.headers.is_empty())
         if vein.stop.requested() { return }
+        warn_exposed(m, ledger, t.scheme)
         if !ledger.with({ mut l => l.take(m, t.root()) }) {
             vein.console.info("Skipping ${given.host}, ${t.root()} was already scanned")
             return

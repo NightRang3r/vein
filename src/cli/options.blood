@@ -61,6 +61,7 @@ pub struct Options {
     pub headers: Vec<str>
     pub user_agent: str
     pub proxy: str
+    pub verify_cert: bool
     pub follow: bool
     pub rate_limit: u64
     pub total_rate_limit: u64
@@ -151,6 +152,7 @@ pub fn Options.from(v: Values) -> Options {
         headers: v.list("header"),
         user_agent: v.text("user-agent"),
         proxy: v.text("proxy"),
+        verify_cert: v.on("verify-cert"),
         follow: v.on("follow-redirects"),
         rate_limit,
         total_rate_limit,

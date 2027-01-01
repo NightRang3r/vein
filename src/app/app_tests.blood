@@ -18,6 +18,8 @@ priv fn web() -> vein.http.Site {
         .with("http://loop.com/", moved("http://www.loop.com/"))
         .with("http://www.loop.com/", moved("http://loop.com/"))
         .page("http://only.com/", 200, "hi")
+        .with("https://forged.com/", vein.http.Response { error: "bad certificate", unverified: true })
+        .page("http://forged.com/", 200, "hi")
 }
 
 priv fn lands(url: str, anywhere: bool) -> str needs { vein.http.Http, vein.console.Console } fails { vein.target.BadTarget } {
@@ -32,6 +34,7 @@ test "targets settle where their front page leads, within the site" {
         assert lands("http://loop.com", false)? == "http://www.loop.com/"
         assert lands("https://plain.com", false)? == "https://plain.com/"
         assert lands("plain.com", false)? == "http://plain.com/"
+        assert lands("forged.com", false)? == "https://forged.com/"
     }
 }
 
@@ -118,4 +121,12 @@ test "saved progress covers running, finished and unreached targets" {
         let second = load_progress("/r/x")?
         assert second.finished == ["a"] && [s.root.clone() for s in second.stopped] == ["b"]
     }
+}
+
+test "an unchecked session is warned about once" {
+    let l = Ledger { progress: Progress { path: "" } }
+    let o = given(["-H", "Cookie: s=1"])?
+    assert !l.exposes(o, "http") && !l.exposes(given(["-H", "X-Team: red"])?, "https")
+    assert !l.exposes(given(["-H", "Cookie: s=1", "-vc"])?, "https")
+    assert l.exposes(o, "") && !l.exposes(o, "https")
 }

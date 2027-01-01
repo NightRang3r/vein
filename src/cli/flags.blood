@@ -122,6 +122,7 @@ pub fn groups() -> Vec<Group> {
             flag("rr", "request", .Text, "file containing a raw request, as saved from burp, to take the method, headers, body and target from"),
             flag("ua", "user-agent", .Text, "user agent to send (default random browser)"),
             flag("p", "proxy", .Text, "http/socks5 proxy to use (http://127.0.0.1:8080)"),
+            flag("vc", "verify-cert", .Switch, "only talk to targets with a valid certificate, and never fall back to http over a bad one (an https -proxy is not checked)"),
             flag("fr", "follow-redirects", .Switch, "scan the host a target redirects to, whichever it is (default same host and www only)"),
         ] },
         Group { title: "RATE-LIMIT", flags: [
