@@ -57,7 +57,7 @@ test "script paths skip noise" {
 
 test "routes below the api folder a script names" {
     let t = vein.target.parse("https://app.acme.com")?
-    assert script_paths(t, "h=\"https://api.acme.com\",c({baseURL:`$${h}/api/v1`}),c.get('/users'),i='/a.png'") == ["/users", "/a.png", "/api/v1/users"]
+    assert script_paths(t, "h=\"https://api.acme.com\",c({baseURL:`$${h}/api/v1`}),c.get('/users'),i='/a.png'") == ["/api/v1", "/users", "/a.png", "/api/v1/users"]
     assert script_paths(t, "x='https://api.acme.com/v2/',c.get('/users')") == ["/users", "/v2/users"]
     assert script_paths(t, "x='/api',c.get('/users'),d='/api/me'") == ["/api", "/users", "/api/me", "/api/users"]
     assert script_paths(t, "x='https://api.other.com/v2',c.get('/users')") == ["/users"]

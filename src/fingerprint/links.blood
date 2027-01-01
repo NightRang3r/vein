@@ -24,16 +24,17 @@ priv fn looks_like_path(s: str) -> bool {
         if std.text.is_ascii_alpha(b) { letters += 1 }
     }
     if letters < 2 { return false }
-    if s.starts_with("/") { return true }
-    s.starts_with("api/") || s.starts_with("v1/") || s.starts_with("v2/") || s.starts_with("rest/")
+    s.starts_with("/") || relative_api(s)
 }
+
+priv fn relative_api(s: str) -> bool { s.starts_with("api/") || s.starts_with("v1/") || s.starts_with("v2/") || s.starts_with("rest/") }
 
 const MAX_BASES: u64 = 3
 const MAX_BASED: u64 = 500
 
-/// The folder a quoted string puts in front of an API's routes, as in `${host}/api/v1`. Empty when
-/// it is none, or on somebody else's host.
-priv fn base_named(t: vein.target.Target, text: str) -> str {
+/// The path in a text that may have a host in front, as in `${host}/api/v1`. Empty when it has none,
+/// or is on somebody else's host.
+priv fn local_path(t: vein.target.Target, text: str) -> str {
     let rest = text.clone()
     if text.starts_with("$${") {
         rest = vein.text.after(text, "}")
@@ -45,8 +46,13 @@ priv fn base_named(t: vein.target.Target, text: str) -> str {
     }
     if rest.ends_with("/") { rest = vein.text.slice(rest, 0, rest.len() - 1) }
     let plain = !std.bytes.of_str(rest).any({ b => !(std.text.is_ascii_alnum(b) || b == '/' || b == '-' || b == '_' || b == '.') })
-    if !rest.starts_with("/") || rest.starts_with("//") || !plain { return "" }
-    let last = vein.text.tail(rest, (rest.rfind("/") ?? 0) + 1).lower()
+    if !rest.starts_with("/") || rest.starts_with("//") || !plain { "" } else { rest }
+}
+
+/// The folder a quoted string puts in front of an API's routes. Empty when it is none.
+priv fn base_named(t: vein.target.Target, text: str) -> str {
+    let rest = local_path(t, text)
+    let last = vein.text.tail(rest, std.num.min((rest.rfind("/") ?? 0) + 1, rest.len())).lower()
     let version = last.len() > 1 && last.starts_with("v") && !std.bytes.of_str(vein.text.tail(last, 1)).any({ b => !std.text.is_ascii_digit(b) })
     if version || last == "api" || last == "rest" { rest } else { "" }
 }
@@ -56,24 +62,70 @@ struct Miner {
     paths: Vec<str> = []
     bases: Vec<str> = []
     seen: Set<str> = Set.new()
+    /// Paths with a name, as in `const API = "/backend"`. Empty for a name with two values.
+    known: Map<str, str> = Map.new()
+}
+
+fn Miner.add(mut m: Miner, path: str) {
+    let rooted = if path.starts_with("/") { path.clone() } else { "/$path" }
+    if m.paths.len() < MAX_LINKS && m.seen.insert(rooted.clone()) { m.paths.push(rooted) }
+}
+
+fn Miner.base(mut m: Miner, t: vein.target.Target, text: str) {
+    if m.bases.len() < MAX_BASES { vein.text.push_unique(mut m.bases, base_named(t, text)) }
+}
+
+/// Notes the name that a path is assigned to.
+fn Miner.define(mut m: Miner, t: vein.target.Target, data: [u8], j: Joined) {
+    let marks: [u8; 6] = [';', ',', '}', ')', '\n', '\r']
+    let ends = j.end >= data.len() || marks.any({ b => b == data[j.end] })
+    if !ends || has_gap(j.text) || !follows(data, j.from, '=') { return }
+    let (name, _) = name_before(data, skip_space_back(data, j.from) - 1)
+    let value = local_path(t, j.text)
+    if name.is_empty() { return }
+    if m.known.lookup(name) is .Some(old) {
+        if old != value { m.known.insert(name, "") }
+    } else if !value.is_empty() && m.known.len() < MAX_CONSTANTS {
+        m.known.insert(name, value)
+    }
 }
 
 fn Miner.read(mut m: Miner, t: vein.target.Target, data: [u8]) {
+    // Strings that became part of a longer path, and where each ends.
+    let used: Map<u64, u64> = Map.new()
     let i: u64 = 0
     while i < data.len() && m.paths.len() < MAX_LINKS {
-        let q = data[i]
+        let at = i
         i += 1
-        if q != '"' && q != '\'' && q != '`' { continue }
-        let end = i
-        while end < data.len() && end - i <= 200 && data[end] != q && data[end] != '\n' { end += 1 }
-        if end >= data.len() || data[end] != q { continue }
-        let text = std.text.from_utf8_lossy(data[i..end])
+        if !is_quote(data[at]) { continue }
+        if used.lookup(at) is .Some(end) {
+            i = end
+            continue
+        }
+        let end = closing(data, at) ?? at
+        if end == at && data[at] != '`' { continue }
+        let quoted = data[std.num.min(at + 1, end)..end]
+        // Most strings have nothing to do with paths.
+        if data[at] != '`' && !quoted.any({ b => b == '/' }) && !stands_at(data, end + 1, ".concat(") && (m.known.is_empty() || !follows(data, at, '+')) { continue }
+        let text = std.text.from_utf8_lossy(quoted)
+        m.base(t, text)
+        if join(m.known, data, at) is .Some(j) {
+            m.define(t, data, j)
+            // What is added to a base brings its own slash, or it is `/styles/v1/${name}`.
+            let bare = j.text.trim_bytes({ b => is_gap(b) })
+            if !bare.ends_with("/") || bare.contains("/api/") { m.base(t, bare) }
+            let found = fill_gaps(j.text)
+            for p in found.paths { m.add(p) }
+            if !found.paths.is_empty() {
+                for n in 0..j.strings.len() { if n == 0 || found.whole { used.insert(j.strings[n].0, j.strings[n].1) } }
+                // What stands in the gaps can be paths as well.
+                if data[at] != '`' { i = end + 1 }
+                continue
+            }
+        }
         let path = vein.text.before(vein.text.before(text, "?"), "#")
-        let base = base_named(t, text)
-        if m.bases.len() < MAX_BASES { vein.text.push_unique(mut m.bases, base) }
         if looks_like_path(path) {
-            let rooted = if path.starts_with("/") { path } else { "/$path" }
-            if m.seen.insert(rooted.clone()) { m.paths.push(rooted) }
+            m.add(path)
             i = end + 1
         }
     }

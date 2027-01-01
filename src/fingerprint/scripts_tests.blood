@@ -1,0 +1,34 @@
+namespace vein.fingerprint
+
+test "script paths with variables" {
+    let t = vein.target.parse("https://a.com")?
+    for (script, paths) in [
+        ("get(`/api/accounts/$${id}/ledger`)", "/api/accounts /api/accounts/1/ledger"),
+        ("get('/api/users/'+id+'/posts')", "/api/users /api/users/1/posts"),
+        ("get(\"/api/users/\" + encodeURIComponent(e.userId) + \"/posts?a=\"+b+'/no')", "/api/users /api/users/1/posts"),
+        ("get(\"\".concat(\"/users/\").concat(e.id,\"/keys\"))", "/users /users/1/keys"),
+        ("[\"/api/orders/:id/lines\",'/users/{id}/keys',\"/blog/[slug]\"]", "/api/orders /api/orders/1/lines /users /users/1/keys /blog"),
+        ("get(`/api/teams/$${teamUuid}`)", "/api/teams /api/teams/$UUID"),
+        ("get(`$${base}/users`),get(`$${base}/$${a}/no`)", "/users"),
+        ("get(`/api/v$${n}/users`)", "/api/v1/users"),
+        // At the end a value is only worth a request where a record may be.
+        ("a='/icons/'+name,b='/orders/'+o.id,c='/api/items/'+x", "/icons /orders /orders/1 /api/items /api/items/1"),
+        ("get('/search'+query),get(`/find$${q}`),get('/list'+a+'/more')", "/search /find /list /more"),
+        ("get(`/api/me$${q?'/a b':`/inner`}`)", "/api/me /inner"),
+        // Text around a path, which still is one.
+        ("log('/used'+' is old'),x='/'+a,y='/'+a+'/'+b,z=`$${a}/$${b}`", "/used"),
+        ("x=/[/]'/a[bc]/',`/$${a}.$${b}`,`$${w}/2`,'/{4}/','/:9/',`/a b/$${c}`", ""),
+    ] { assert std.text.join(script_paths(t, script), " ") == paths }
+}
+
+test "script paths made of constant pieces" {
+    let t = vein.target.parse("https://a.com")?
+    for (script, paths) in [
+        ("get(\"/api/\"+\"import\"),get(\"/api\".concat(\"/users\")),get(`$${\"/api\"}/x`)", "/api/import /api/users /api/x /api"),
+        ("const API=\"/backend\";fetch(API+\"/users\");fetch(`$${API}/me/$${id}`)", "/backend /backend/users /backend/me /backend/me/1"),
+        ("var root = 'https://a.com/app/', list = root + '/list';\nget(list + '/' + id);", "/app/list /app/list/1"),
+        // Names with two values, other hosts, properties and short names.
+        ("x.API='/one';API='/two';API='/three';get(API+'/aa')", "/one /two /three /aa"),
+        ("API='https://b.com/two';get(API+'/aa');e='/five';get(e+'/bb')", "/aa /five /bb"),
+    ] { assert std.text.join(script_paths(t, script), " ") == paths }
+}

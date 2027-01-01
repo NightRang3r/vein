@@ -1,0 +1,282 @@
+/// Paths that a script puts together while it runs: `"/users/" + id`, `"/api".concat("/me")` and
+/// templates. This only reads what stands next to a quoted string, and knows no JavaScript beyond
+/// that.
+namespace vein.fingerprint
+
+/// What stands for a value that only the browser knows. No path holds these characters.
+const GAP: str = "\u{1}"
+const ID_GAP: str = "\u{2}"
+const UUID_GAP: str = "\u{3}"
+const UUID: str = "00000000-0000-4000-8000-000000000001"
+
+/// Limits that keep the time for each quote small.
+const MAX_QUOTED: u64 = 200
+const MAX_VALUE: u64 = 200
+const MAX_PIECES: u64 = 16
+const MAX_NAME: u64 = 40
+
+const MAX_CONSTANTS: u64 = 500
+
+priv fn is_gap(b: u8) -> bool { b >= 1 && b <= 3 }
+
+priv fn is_gaps(s: str) -> bool { !s.is_empty() && !std.bytes.of_str(s).any({ b => !is_gap(b) }) }
+
+priv fn has_gap(s: str) -> bool { std.bytes.of_str(s).any({ b => is_gap(b) }) }
+
+priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '$' }
+
+priv fn skip_space(data: [u8], from: u64) -> u64 {
+    let i = from
+    while i < data.len() && std.text.is_ascii_space(data[i]) { i += 1 }
+    i
+}
+
+/// The end of what stands before `end`, without the space between.
+priv fn skip_space_back(data: [u8], end: u64) -> u64 {
+    let i = end
+    while i > 0 && end - i < MAX_NAME && std.text.is_ascii_space(data[i - 1]) { i -= 1 }
+    i
+}
+
+priv fn stands_at(data: [u8], at: u64, text: str) -> bool {
+    if at + text.len() > data.len() { return false }
+    for i in 0..text.len() { if data[at + i] != text.byte(i) { return false } }
+    true
+}
+
+/// Where the quote at `at` closes, unless that is too far away or on another line.
+priv fn closing(data: [u8], at: u64) -> Option<u64> {
+    let end = at + 1
+    while end < data.len() && end - at <= MAX_QUOTED + 1 && data[end] != data[at] && data[end] != '\n' { end += 1 }
+    if end < data.len() && data[end] == data[at] { .Some(end) } else { .None }
+}
+
+/// Where the value at `from` ends. In a template that is its brace, elsewhere also an operator.
+priv fn value_end(data: [u8], from: u64, inside: bool) -> Option<u64> {
+    let depth: u64 = 0
+    let i = from
+    while i < data.len() && i - from <= MAX_VALUE {
+        let b = data[i]
+        if is_quote(b) {
+            let .Some(end) = closing(data, i) else { return .None }
+            i = end
+        } else if b == '(' || b == '[' || b == '{' {
+            depth += 1
+        } else if b == ')' || b == ']' || b == '}' {
+            if depth == 0 { return .Some(i) }
+            depth -= 1
+        } else if depth == 0 && !inside && (b == '+' || b == ',' || b == ';' || b == '?' || b == ':' || b == '=' || b == '&' || b == '|' || b == '<' || b == '>' || b == '\n') {
+            return .Some(i)
+        }
+        i += 1
+    }
+    if i >= data.len() && depth == 0 && !inside { .Some(data.len()) } else { .None }
+}
+
+/// The kind of value a variable or parameter holds, going by its name.
+priv fn gap_for(name: str) -> str {
+    let low = name.lower()
+    if low.contains("uuid") || low.contains("guid") { return UUID_GAP.clone() }
+    let word = name.trim_bytes({ b => !is_word(b) })
+    if word == "id" || ["Id", "ID", "_id", ".id"].any({ e => word.ends_with(e) }) { ID_GAP.clone() } else { GAP.clone() }
+}
+
+/// A name before `end`, with where it starts. Empty unless it stands alone: a property or a short
+/// name of minified code can mean something else in every function.
+priv fn name_before(data: [u8], end: u64) -> (str, u64) {
+    let to = skip_space_back(data, end)
+    let from = to
+    while from > 0 && to - from <= MAX_NAME && is_word(data[from - 1]) { from -= 1 }
+    if to - from < 3 || to - from > MAX_NAME || std.text.is_ascii_digit(data[from]) || (from > 0 && data[from - 1] == '.') { return ("", end) }
+    (std.text.from_utf8_lossy(data[from..to]), from)
+}
+
+/// Whether `op` is the operator before `end`, and not part of a longer one.
+priv fn follows(data: [u8], end: u64, op: u8) -> bool {
+    let at = skip_space_back(data, end)
+    at > 1 && data[at - 1] == op && !["=", "!", "<", ">", "+", "-", "*", "/", "|", "&", "?", "%", "^"].any({ c => c.byte(0) == data[at - 2] })
+}
+
+/// A string and what is added to it.
+struct Joined {
+    text: str = ""
+    /// Where the expression starts and ends.
+    from: u64 = 0
+    end: u64 = 0
+    /// The quoted strings in it, each with where it ends.
+    strings: Vec<(u64, u64)> = []
+    pieces: u64 = 0
+}
+
+/// Adds the string that the quote at `at` opens, and answers where it ends.
+fn Joined.string(mut j: Joined, known: Map<str, str>, data: [u8], at: u64) -> Option<u64> {
+    if data[at] != '`' {
+        let .Some(end) = closing(data, at) else { return .None }
+        for b in data[at + 1..end] { if is_gap(b) { return .None } }
+        j.text.push(std.text.from_utf8_lossy(data[at + 1..end]))
+        j.strings.push((at, end + 1))
+        return .Some(end + 1)
+    }
+    let from = at + 1
+    let i = from
+    while i < data.len() && i - from <= MAX_QUOTED {
+        let b = data[i]
+        let opens = b == '$' && i + 1 < data.len() && data[i + 1] == '{'
+        if b == '`' || opens {
+            j.text.push(std.text.from_utf8_lossy(data[from..i]))
+            if !opens {
+                j.strings.push((i, i + 1))
+                return .Some(i + 1)
+            }
+            let .Some(end) = value_end(data, i + 2, true) else { return .None }
+            j.pieces += 1
+            if data[end] != '}' || j.pieces > MAX_PIECES { return .None }
+            j.value(known, std.text.from_utf8_lossy(data[i + 2..end]).trim())
+            from = end + 1
+            i = from
+            continue
+        }
+        // No path has a space or line break before its query.
+        if is_gap(b) || b <= ' ' && !j.text.contains("?") { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// Adds what an expression stands for, as far as that can be told.
+fn Joined.value(mut j: Joined, known: Map<str, str>, text: str) {
+    let quoted = text.len() > 1 && is_quote(text.byte(0)) && closing(std.bytes.of_str(text), 0) == .Some(text.len() - 1) && !text.contains("$${") && !has_gap(text)
+    if quoted {
+        j.text.push(vein.text.slice(text, 1, text.len() - 1))
+        return
+    }
+    let constant = known.lookup(text) ?? ""
+    j.text.push(if constant.is_empty() { gap_for(text) } else { constant })
+}
+
+/// Adds the operand at `at`.
+fn Joined.operand(mut j: Joined, known: Map<str, str>, data: [u8], at: u64) -> Option<u64> {
+    j.pieces += 1
+    if at >= data.len() || j.pieces > MAX_PIECES { return .None }
+    if is_quote(data[at]) { return j.string(known, data, at) }
+    let .Some(end) = value_end(data, at, false) else { return .None }
+    if end == at { return .None }
+    j.value(known, std.text.from_utf8_lossy(data[at..end]).trim())
+    .Some(end)
+}
+
+/// Reads the expression that the quote at `at` begins, or a constant added before it.
+priv fn join(known: Map<str, str>, data: [u8], at: u64) -> Option<Joined> {
+    let j = Joined { from: at }
+    if !known.is_empty() && follows(data, at, '+') {
+        let (name, from) = name_before(data, skip_space_back(data, at) - 1)
+        if known.lookup(name) is .Some(start) && !start.is_empty() {
+            j.text = start
+            j.from = from
+        }
+    }
+    let .Some(next) = j.string(known, data, at) else { return .None }
+    // Nothing that is added can make a path of any other start.
+    let fits = j.text.is_empty() || j.text.starts_with("/") || is_gap(j.text.byte(0)) || relative_api(j.text) || j.text.contains("://")
+    while fits {
+        let i = skip_space(data, next)
+        let (length, strings) = (j.text.len(), j.strings.len())
+        let end: Option<u64> = .None
+        if stands_at(data, i, "+") && !stands_at(data, i, "++") {
+            end = j.operand(known, data, skip_space(data, i + 1))
+        } else if stands_at(data, i, ".concat(") {
+            let to = skip_space(data, i + 8)
+            while j.operand(known, data, to) is .Some(after) {
+                to = skip_space(data, after)
+                if stands_at(data, to, ")") { end = .Some(to + 1) }
+                if !stands_at(data, to, ",") { break }
+                to = skip_space(data, to + 1)
+            }
+        } else {
+            break
+        }
+        let .Some(after) = end else {
+            // Something too odd to read was added.
+            j.text = "${vein.text.slice(j.text, 0, length)}$GAP"
+            j.strings.truncate(strings)
+            break
+        }
+        next = after
+    }
+    j.end = next
+    .Some(j)
+}
+
+/// A whole segment that is a parameter, `:id`, `{id}`, `[id]` or `[...slug]`, as a gap.
+priv fn parameter(part: str) -> str {
+    let name = if part.starts_with(":") { vein.text.tail(part, 1) } else if part.starts_with("{") && part.ends_with("}") || part.starts_with("[") && part.ends_with("]") { part.trim_bytes({ b => b == '{' || b == '}' || b == '[' || b == ']' || b == '.' }) } else { "" }
+    if name.is_empty() || std.text.is_ascii_digit(name.byte(0)) || std.bytes.of_str(name).any({ b => !is_word(b) }) { part.clone() } else { gap_for(name) }
+}
+
+/// A segment with values for its gaps. Two in a row are one value, as the second is often a query.
+priv fn filled(part: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if !is_gap(b) { continue }
+        out.push(vein.text.slice(part, from, i))
+        if i == 0 || !is_gap(part.byte(i - 1)) { out.push(if b == UUID_GAP.byte(0) { UUID } else { "1" }) }
+        from = i + 1
+    }
+    "$out${vein.text.tail(part, from)}"
+}
+
+/// Paths that a text with gaps may stand for.
+struct Filled {
+    paths: Vec<str> = []
+    /// Whether they use all of the text.
+    whole: bool = true
+}
+
+fn Filled.add(mut f: Filled, path: str) { if looks_like_path(path) { vein.text.push_unique(mut f.paths, path) } }
+
+/// `/users/${id}/keys` as `/users` and `/users/1/keys`. A variable in front is taken for the address
+/// of the API. One at the end only gets a value where that is likely a record's number, since
+/// `/icons/1` is never there.
+priv fn fill_gaps(text: str) -> Filled {
+    let out = Filled {}
+    let parts = vein.text.before(vein.text.before(text, "?"), "#").split("/")
+    for n in 1..parts.len() { parts[n] = parameter(parts[n]) }
+    if is_gaps(parts[0]) {
+        parts[0] = ""
+    } else if parts[0].is_empty() {
+        if parts.len() > 1 && is_gaps(parts[1]) { let _ = parts.remove(1) ?? "" }
+    } else if relative_api(text) {
+        return fill_gaps("/$text")
+    } else {
+        return out
+    }
+    // Nothing is known of what two of them in front are.
+    if parts.len() < 2 || is_gaps(parts[1]) { return out }
+    let path = ""
+    let open = false
+    for n in 1..parts.len() {
+        let part = parts[n].clone()
+        if !has_gap(part) {
+            path.push("/$part")
+            continue
+        }
+        let at = part.skip_bytes(0, { b => !is_gap(b) })
+        if at == 0 && !open { out.add(path) }
+        open = true
+        // `/users${query}` ends before the gap, but `/v${version}` and `/page-${n}` don't.
+        if at > 0 && std.text.is_ascii_alnum(part.byte(at - 1)) && vein.text.slice(part, 0, at) != "v" {
+            out.add("$path/${vein.text.slice(part, 0, at)}")
+            out.whole = at + 1 == part.len() && n + 1 == parts.len()
+            return out
+        }
+        let last = n + 1 == parts.len() || n + 2 == parts.len() && parts[n + 1].is_empty()
+        if last && !part.contains(ID_GAP) && !part.contains(UUID_GAP) && !vein.wordlist.in_api("$path/") { return out }
+        path.push("/${filled(part)}")
+    }
+    out.add(path)
+    out
+}
