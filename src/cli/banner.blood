@@ -1,6 +1,6 @@
 namespace vein.cli
 
-pub const VERSION: str = "v0.1.0"
+pub const VERSION: str = "v0.1.1"
 
 pub fn banner() -> str {
     let art = r"

@@ -1,7 +1,7 @@
 /// `vein`: context-aware content discovery. Slices live in `src/<slice>` under `vein.<slice>`.
 Package {
     name: "vein"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "vein.main"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio, .Tty]
     ffi: Ffi {
