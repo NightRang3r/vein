@@ -626,6 +626,24 @@ def blocked_from_the_start(vein):
 
 
 @case
+def fingerprint_after_a_block(vein):
+    """a block that hid the front page from the fingerprint hides nothing once it is over"""
+    home = reply('<title>Blog</title><link href="/wp-content/themes/x/style.css"><a href="/from-front">x</a>')
+    asked = itertools.count()
+    def guarded(page):
+        return lambda r: reply("<title>Blocked</title>", 403) if next(asked) < 120 else page
+    there = {p: guarded(a) for p, a in {"/": home, **planted("wp-login.php", "from-front", "late")}.items()}
+    with Site(there, missing=guarded(reply("nothing", 404))) as site:
+        got = vein.run("-u", site.url, "-rl", 0, "-fpl", 1, "-nm", "-aw", vein.file("own.txt", "\n".join([*misses(300), "late"])))
+        same(got.paths, {"/wp-login.php", "/from-front", "/late"}, "findings")
+        check("Newly identified: " in got.err and "WordPress" in got.err, "what is new was not logged")
+        # The front page and made-up names are asked for on purpose, and what was refused once more.
+        later = [r.target for r in site.log[130:] if "/vn" not in r.path and r.path != "/"]
+        twice = sorted({p for p in later if later.count(p) > 1})
+        check(not twice, f"asked for twice after the block: {twice[:5]}")
+
+
+@case
 def refused_to_the_end(vein):
     """a target that refuses everything is named at the end, and asked again once with -resume"""
     saved = vein.dir / "vein" / "resume"

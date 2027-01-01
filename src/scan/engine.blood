@@ -109,6 +109,8 @@ pub struct Engine {
     /// Methods a path refused. Only worth telling when it takes none of the others.
     priv refused: Vec<Parked>
     priv settling: bool
+    /// Whether to fingerprint again as soon as nothing is under way.
+    priv stale: bool
     priv resources: u64
     /// Paths that never got a proper answer.
     priv open: Vec<str>
@@ -128,7 +130,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
         errors: 0, linked: 0, mapped: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, throttled: false,
-        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
+        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
 }
@@ -266,7 +268,11 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
         if e.options.probe.methods[0] == "GET" && e.profile.status != 429 { e.watch.front = e.profile.status }
         e.control()
     }
-    while e.watch.phase == .Normal && vein.http.Http.pending() < e.options.window {
+    if e.stale && vein.http.Http.pending() == 0 {
+        e.refresh()
+        return true
+    }
+    while !e.stale && e.watch.phase == .Normal && vein.http.Http.pending() < e.options.window {
         if e.redo.pop_front() is .Some(again) {
             e.send(move again)
             continue
@@ -299,6 +305,7 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
 }
 
 /// What a target did that refused its front page, made-up names and nearly all else to the end.
+@derive(Copy)
 pub struct Refusal { pub status: u64, pub refused: u64, pub asked: u64 }
 
 /// `.None` as well when a good part got other answers, since the target tells paths apart then.
@@ -378,14 +385,17 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.watch.silent = !r.ok()
     }
     if e.watch.waiting > 0 { return }
+    let reopened = false
     if !e.watch.settled {
         e.watch.silent = e.watch.phase == .Paused && e.watch.new_front == 0 && e.watch.new_missing == 0
         e.watch.wrong = if e.watch.silent { r.error.clone() } else { e.watch.settle() }
         if e.watch.wrong.is_empty() && e.watch.doubtful() { vein.console.warn("${e.target.host} refuses its front page and made-up names alike (status ${e.watch.missing}), which may be a block") }
-        if e.watch.wrong.is_empty() && e.watch.phase == .Normal { return }
     } else if e.watch.wrong.is_empty() && e.watch.lifted() {
+        reopened = true
         e.reopen()
     }
+    if e.watch.wrong.is_empty() && e.outlived(reopened) { e.stale = true }
+    if e.watch.wrong.is_empty() && e.watch.phase == .Normal { return }
     let held = e.watch.held.clone()
     e.watch.held = []
     e.watch.streak = 0
@@ -443,6 +453,56 @@ priv fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
         if b.waiting > 0 || shapes.len() == b.shapes.len() { kept.insert(key.clone(), Baseline { shapes, waiting: b.waiting }) }
     }
     e.baselines = kept
+}
+
+/// Whether the fingerprint only met a block, and the latest control answers show that it is over.
+priv fn Engine.outlived(e: Engine, reopened: bool) -> bool {
+    let (then, front) = (e.profile.status, e.watch.new_front)
+    if e.options.fp_level == 0 || !blocky(then) { return false }
+    if then == 429 || reopened { return sound(front) || sound(e.watch.new_missing) }
+    // The profile only knows how the front page answers GET.
+    sound(front) && e.options.probe.methods[0] == "GET"
+}
+
+/// Fingerprints again, and queues what that adds ahead of everything still waiting: the paths it
+/// mentions, and the words no list had yet.
+priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Console, std.sys.Random, std.sys.Fs } {
+    let level = e.options.fp_level
+    e.stale = false
+    e.options.fp_level = 0
+    vein.console.info("Fingerprinting ${e.target.root()} again, since the first time it was blocking requests")
+    let p = vein.fingerprint.run(e.target, mut e.board, level)
+    if !p.error.is_empty() {
+        vein.console.warn("Could not fingerprint ${e.target.root()} again: ${p.error}")
+        return
+    }
+    // What the page given with -tech-url said still holds.
+    for x in e.profile.paths { vein.text.push_unique(mut p.paths, x) }
+    for x in e.profile.words { vein.text.push_unique(mut p.words, x) }
+    let fresh = [t.label() for t in p.techs if !e.profile.has(t.id)]
+    vein.console.info(if fresh.is_empty() { "No new technologies identified" } else { "Newly identified: ${vein.console.printable(std.text.join(fresh, ", "), 600)}" })
+    p.case_insensitive = p.case_insensitive || e.profile.case_insensitive
+    e.profile = p
+    // Names taken before it was known that paths ignore case.
+    let seen: Set<str> = Set.new()
+    e.seen.for_each { name => let _ = seen.insert(e.fold(name)) }
+    e.seen = seen
+    let had: Set<str> = Set.new()
+    for s in e.sources { for w in s.words { let _ = had.insert("${s.name}\t$w") } }
+    let grown: Option<Vec<vein.wordlist.Source>> = try vein.wordlist.plan(e.target, e.profile, e.lists)
+    let added: Vec<vein.wordlist.Source> = []
+    for s in grown ?? [] {
+        let words = s.words.filter { w => !had.contains("${s.name}\t$w") }
+        if words.is_empty() { continue }
+        vein.console.info("Added wordlist ${s.name} (${s.reason}, ${words.len()} words)")
+        added.push(vein.wordlist.Source { words, ..s.clone() })
+    }
+    e.sources.append_cloned(added)
+    // The last to jump the queue comes first.
+    for i in 0..added.len() {
+        let s = added[added.len() - 1 - i].clone()
+        e.jump(Batch { dir: e.target.base.clone(), name: s.name, words: s.words, absolute: s.absolute, listed: true })
+    }
 }
 
 priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {

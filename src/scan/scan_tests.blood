@@ -308,6 +308,71 @@ test "soft 404s stay out after a block at the start" {
     }
 }
 
+priv fn blog() -> vein.http.Response { html(200, "<link href=\"/wp-content/x.css\"><a href=\"/hidden-page\">x</a>") }
+
+test "a target that was blocking the fingerprint gets another one" {
+    // Over after some checks, after a pause, and before the first control request.
+    for (status, to) in [(403u64, 40u64), (503, 150), (429, 12), (403, 0), (429, 0)] {
+        let site = vein.http.Site { block_from: if to > 0 { 1 } else { 0 }, block_to: to, block: html(status, "denied") }
+            .with("/", blog()).page("/wp-login.php", 200, "sign in").page("/hidden-page", 200, "hidden").page("/p5", 200, "five").page("/p290", 200, "late")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            o.mutations = false
+            o.fp_level = 1
+            let e = engine(o)?
+            e.profile.status = status
+            e.add(list(numbered(300)))
+            e.run()
+            assert e.stopped == "" && found(e) == ["/hidden-page", "/p290", "/p5", "/wp-login.php"]
+            assert e.profile.has("wordpress") && e.profile.status == 200 && e.options.fp_level == 0
+            // What is new goes first.
+            let at = [f.path.clone() for f in e.findings]
+            assert (at.find_index({ p => p == "/wp-login.php" }) ?? 99) < (at.find_index({ p => p == "/p290" }) ?? 0)
+            let named: Set<str> = Set.new()
+            for s in e.sources { for w in s.words { assert named.insert("${s.name} $w") } }
+        }
+    }
+}
+
+test "only a target that was blocking is fingerprinted again" {
+    // Healthy, closed in front, closed everywhere, and with other answers to POST than to GET.
+    for (front, missing, method) in [(200u64, 404u64, "GET"), (403, 404, "GET"), (403, 403, "GET"), (403, 404, "POST")] {
+        let counts: Vec<u64> = []
+        for level in [0u64, 3] {
+            let site = vein.http.Site { fallback: html(missing, "no") }.with("GET /", html(front, "front")).with("POST /", html(405, "no"))
+            provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                let o = options()?
+                o.fp_level = level
+                o.probe = vein.request.Probe { methods: [method.clone()] }
+                let e = engine(o)?
+                e.profile.status = front
+                e.add(list(numbered(100)))
+                e.run()
+                assert e.options.fp_level == level
+                counts.push(vein.http.Http.stats().requests)
+            }
+        }
+        assert counts[0] == counts[1]
+    }
+}
+
+test "paths asked for before it was known that they ignore case are not repeated" {
+    let site = vein.http.Site { block_from: 1, block_to: 40, block: html(403, "denied") }
+        .with("/", html(200, "<script src=\"/app.js\"></script>")).with("/app.js", typed("text/javascript", "x = 1")).with("/APP.JS", typed("text/javascript", "x = 1"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        o.fp_level = 3
+        let e = engine(o)?
+        e.profile.status = 403
+        e.add(list(["P$i" for i in 0u64..60]))
+        e.add(list(numbered(60)))
+        e.run()
+        assert e.profile.case_insensitive && e.seen.contains("/p0") && !e.seen.contains("/P0") && e.missed("/P0")
+    }
+}
+
 test "a front page refused only since the fingerprint is a block" {
     let site = vein.http.Site { block_from: 1, block_to: 12, block: html(403, "denied") }.page("/", 200, "front").page("/p5", 200, "real")
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {

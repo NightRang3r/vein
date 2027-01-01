@@ -151,26 +151,26 @@ test "an unchecked session is warned about once" {
 }
 
 priv fn scanned(args: Vec<str>, history: str, resumed: Vec<vein.scan.Saved>) -> Outcome needs {
-    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
-} fails { Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env
+} fails { vein.fingerprint.BadSignature, Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
     let o = given(args)?
     let plain = Template { probe: vein.request.Probe.plain() }
     let plan = Plan {
-        options: o.clone(), rules: rules(o, plain.probe)?, signatures: [], wappalyzer: vein.wappalyzer.Engine.empty(), lists: vein.wordlist.Options { append: o.append.clone() },
+        options: o.clone(), rules: rules(o, plain.probe)?, signatures: vein.fingerprint.parse_signatures(vein.fingerprint.BUILTIN)?, wappalyzer: vein.wappalyzer.Engine.empty(), lists: lists(o, "")?,
         ai: .None, excluded: vein.target.Excluded.none(), template: plain, resumed: resumed.clone(), history: history.clone(),
     }
     scan_target(plan, vein.target.parse("http://a.com")?, { _ => () })?
 }
 
 priv fn remembered(args: Vec<str>, history: str) -> Vec<str> needs {
-    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
-} fails { Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env
+} fails { vein.fingerprint.BadSignature, Halt, vein.cli.ParseError, vein.target.BadTarget, vein.scan.BadRange, vein.scan.BadRegex } {
     ["${l.list} ${l.word}" for l in scanned(args, history, [])?.lessons]
 }
 
 test "a target that refused everything is kept for one more try" {
     let site = vein.http.Site { fallback: vein.http.Response { status: 403, body: "no" } }.page("/login", 200, "sign in")
-    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null, std.sys.Env.Empty } {
         let first = scanned(["-nfp"], "", [])?
         let .Some(s) = first.saved else { assert false; return }
         // Only the finding and the paths that were answered need no second look.
@@ -179,6 +179,22 @@ test "a target that refused everything is kept for one more try" {
         let second = scanned(["-nfp"], "", [s])?
         assert second.refused && second.found == 1 && second.saved is .None
         assert vein.http.Http.stats().requests > before + before / 2
+    }
+}
+
+test "a fingerprint after a block keeps to what the flags allow" {
+    let many = std.text.join(["p$i" for i in 0u64..100], "\n")
+    for (flags, found) in [("-aw /own.txt", 3u64), ("-aw /own.txt -ew wordpress", 2), ("-aw /own.txt -ew observed,derived", 2), ("-aw /own.txt -te wordpress=zz", 4),
+        ("-aw /own.txt -tw wordpress=/wp.txt", 4), ("-w /own.txt", 2), ("-w /own.txt -na", 1), ("-aw /own.txt -na", 1), ("-aw /own.txt -nfp", 1), ("-aw /own.txt -mw 60", 1)] {
+        let site = vein.http.Site { block_from: 1, block_to: 40, block: vein.http.Response { status: 403, body: "denied" } }
+            .page("/", 200, "<link href=\"/wp-content/x.css\"><a href=\"/from-front\">x</a>").page("/from-front", 200, "linked").page("/wp-json/", 200, "routes")
+            .page("/index.zz", 200, "odd").page("/plugin-of-ours", 200, "own").page("/p99", 200, "last")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null, std.sys.Env.Empty } {
+            std.sys.write_text("/own.txt", many)?
+            std.sys.write_text("/wp.txt", "plugin-of-ours\n")?
+            let args = "$flags -fpl 1 -c 4 -nm".split(" ")
+            assert scanned(args, "", [])?.found == found
+        }
     }
 }
 
@@ -196,7 +212,7 @@ test "the summary counts targets that refused everything" {
 
 test "a scan remembers stock words unless told not to" {
     let site = vein.http.Site {}.page("/", 200, "hi").page("/login", 200, "sign in").page("/staff/", 403, "no").page("/acme", 200, "ours")
-    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, vein.scan.Sink.Quiet, vein.stop.Stop.Live, std.sys.Clock.Fixed, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null, std.sys.Env.Empty } {
         std.sys.write_text("/own.txt", "acme\n")?
         assert remembered(["-nfp", "-aw", "/own.txt"], "/h")? == ["common login", "common staff/"]
         for args in ["-nfp -nac", "-nfp -fc 200,403", "-wo -nfp", "-fpo"] { assert remembered(args.split(" "), "/h")?.is_empty() }

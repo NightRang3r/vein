@@ -250,6 +250,7 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
         rules, calibrate: o.calibrate, adaptive: o.adaptive, mutations: o.mutations,
         recursive: o.recursive, depth: o.depth, max_words: o.max_words, max_errors: o.max_host_error,
         window: o.concurrency * 2, keep_session: carries_session(o.headers), excluded: plan.excluded.clone(), probe: plan.template.probe.clone(),
+        fp_level: if o.no_fingerprint || !o.adaptive { 0 } else { o.fp_level },
     })
     if earlier is .Some(s) {
         vein.console.info("Resuming ${t.root()}: ${s.done.len()} paths done, reading ${s.marks.len()} findings again")
