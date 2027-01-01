@@ -45,6 +45,8 @@ Many sites answer "200 OK" to anything. So whatever looks like a hit is compared
 - A made-up name that gets no answer is asked for again, up to three times.
 - Some servers drop every request for a missing page. Findings there still count, with a warning that they could not be checked.
 - A refusal, like 403, is asked for once more before it counts, since it may come from a short block.
+- A page that was found as `/admin` isn't shown again as `/Admin`. After three of those, or on IIS, paths count as ignoring case, and other spellings are no longer asked for.
+- A redirect from `/images` to `/images/` is left out when that folder was already found.
 - When more than 12 findings look the same, the rest are hidden.
 - `-nac` turns all of this off.
 

@@ -339,5 +339,6 @@ priv fn run_from(t: vein.target.Target, start: str, later: Vec<str>, mut b: Boar
         if level >= 3 { read_scripts(t, front, mut out, mut b, missing) }
     }
     out.techs = b.verdict()
+    if out.has("iis") { out.case_insensitive = true }
     out
 }

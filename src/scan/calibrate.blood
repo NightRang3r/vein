@@ -134,6 +134,13 @@ pub fn alike(c: Shape, a: Shape) -> bool {
     step > 0 && gap(c.length, a.length) % step == 0 && gap(c.length, a.length) / step <= 20
 }
 
+/// Whether these are the same page, asked for in another case. It may still mark where one is.
+pub fn recased(c: Shape, a: Shape) -> bool {
+    if c.status != a.status || c.content_type != a.content_type { return false }
+    if c.status >= 300 && c.status < 400 { return c.raw_location.lower() == a.raw_location.lower() }
+    gap(c.words, a.words) <= a.words / 50 + 1 && gap(c.raw_length, a.raw_length) <= a.raw_length / 50
+}
+
 /// Whether a response is what made-up names get here.
 pub fn Baseline.covers(b: Baseline, c: Shape) -> bool {
     if b.shapes.any({ a => alike(c, a) }) { return true }

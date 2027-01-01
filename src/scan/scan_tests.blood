@@ -1287,3 +1287,21 @@ test "scripts that load later are read for routes, not reported and not read twi
         }
     }
 }
+
+test "a page in another case is the same one, and soon not asked for" {
+    let site = vein.http.Site {}.page("/case", 200, "other words").page("/Case", 200, "something else that is much longer than that")
+    for p in ["/a0", "/A0", "/a1", "/A1", "/a2", "/A2", "/a3", "/A3"] { site = site.with(p, html(200, "page ${p.lower()}")) }
+    site = site.with("/old", moved("/new")).with("/OLD", moved("/NEW"))
+    for calibrate in [true, false] {
+        provide { vein.http.Http.Fake(site.clone()), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.calibrate = calibrate
+            o.window = 1
+            let e = engine(o)?
+            e.add(list(["case", "Case", "a0", "A0", "old", "OLD", "a1", "A1", "a2", "A2", "a3", "A3"]))
+            e.run()
+            assert e.findings.len() == if calibrate { 7 } else { 12 }
+            assert e.profile.case_insensitive == calibrate && e.seen.contains("/A3") == !calibrate
+        }
+    }
+}

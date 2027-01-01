@@ -12,6 +12,8 @@ const REREAD_SIZE: u64 = 16_777_216
 /// How often such a map is asked for again when that fails.
 const REREAD_TRIES: u64 = 1
 const MAX_HOPS: u64 = 2
+/// Pages seen again in another case before all of the target counts as ignoring it.
+const CASE_LIMIT: u64 = 3
 /// Paths that JSON, plain text and comments mention, and those from files that list their folder, at
 /// most half of them from one reading.
 const MAX_MENTIONED: u64 = 300
@@ -106,6 +108,8 @@ pub struct Engine {
     priv repeats: Map<str, u64>
     priv spent: Map<str, u64>
     priv accepted: Vec<Seen>
+    /// Findings that were there in another case.
+    priv recased: u64
     priv errors: u64
     priv linked: u64
     priv mapped: Set<str>
@@ -154,7 +158,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         target: t.clone(), profile, board, lists: lists.clone(), options,
         findings: [], progress: Progress {}, stopped: "", sources: [],
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
-        baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
+        baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [], recased: 0,
         errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), left: Set.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
@@ -431,7 +435,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.watch.wrong = if e.watch.silent { r.error.clone() } else { e.watch.settle() }
         // A made-up name refused only now: what the fingerprint was refused may be the same block.
         if blocky(e.watch.new_missing) && e.profile.answers.values_view().any({ s => blocky(s) }) { e.profile.missing = e.watch.new_missing }
-        if e.watch.wrong.is_empty() && e.watch.doubtful() { vein.console.warn("${e.target.host} refuses its front page and made-up names alike (status ${e.watch.missing}), which may be a block") }
+        if e.watch.wrong.is_empty() && e.watch.doubtful() { vein.console.warn("${e.target.host} refuses its front page and made-up names alike (status ${e.watch.missing}), which may be a block${if e.watch.missing >= 500 { " or a server that is down" } else { "" }}") }
     } else if e.watch.wrong.is_empty() && e.watch.lifted() {
         reopened = true
         e.reopen()
@@ -536,10 +540,7 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
     p.case_insensitive = p.case_insensitive || e.profile.case_insensitive
     if e.options.max_words > 0 { e.give_back() }
     e.profile = p
-    // Names taken before it was known that paths ignore case.
-    let seen: Set<str> = Set.new()
-    e.seen.for_each { name => let _ = seen.insert(e.fold(name)) }
-    e.seen = seen
+    e.refold()
     let had: Set<str> = Set.new()
     for s in e.sources { for w in s.words { let _ = had.insert("${s.name}\t$w") } }
     let grown: Option<Vec<vein.wordlist.Source>> = try vein.wordlist.plan(e.target, e.profile, e.lists)
@@ -795,8 +796,32 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
     if e.doubts(job, r) { return }
     // Many routes ignore the method. The same answer again is no news.
     if e.options.probe.methods.len() > 1 && e.accepted.any({ s => s.path == job.path && alike(shape, s.shape) }) { return }
+    if e.known_in_other_case(job.path, shape) { return }
+    // The folder itself was found, which says more.
+    if is_dir_redirect(job.path, e.location(job.path, r)) && e.accepted.any({ s => s.path == "${job.path}/" }) { return }
     e.accepted.push(Seen { path: job.path.clone(), shape })
     e.accept(job, r)
+}
+
+/// Folds the names that were taken before it was known that paths ignore case.
+priv fn Engine.refold(mut e: Engine) {
+    let seen: Set<str> = Set.new()
+    e.seen.for_each { name => let _ = seen.insert(e.fold(name)) }
+    e.seen = seen
+}
+
+/// Whether the page was found as `/admin` when this is `/Admin`. After a few of those no more are
+/// asked for.
+priv fn Engine.known_in_other_case(mut e: Engine, path: str, shape: Shape) -> bool needs { vein.console.Console } {
+    let low = path.lower()
+    if !e.accepted.any({ s => s.path.len() == path.len() && s.path != path && s.path.lower() == low && recased(shape, s.shape) }) { return false }
+    e.recased += 1
+    if e.recased == CASE_LIMIT && !e.profile.case_insensitive {
+        e.profile.case_insensitive = true
+        e.refold()
+        vein.console.info("Paths ignore case, skipping case variants")
+    }
+    true
 }
 
 priv fn Engine.park(mut e: Engine, key: str, job: Job, r: vein.http.Response) {
