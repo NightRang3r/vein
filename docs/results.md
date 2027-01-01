@@ -37,7 +37,7 @@ The last part names the list, or one of these:
 | `observed` | The target mentions it |
 | `derived` | A variant of something it mentions, or a common API route in a folder it mentions |
 | `linked` | A page, script, JSON reply, plain text or HTML comment found during the scan names it |
-| `git-index`, `ds-store`, `svn-entries` | An exposed `.git/index`, `.DS_Store` or `.svn/entries` names it |
+| `git-index`, `ds-store`, `svn-db`, `svn-entries` | An exposed `.git/index`, `.DS_Store`, `.svn/wc.db` or `.svn/entries` names it |
 | `openapi` | An API description lists it |
 | `sourcemap` | The original code in a source map names it |
 | `listing` | A directory listing shows it |

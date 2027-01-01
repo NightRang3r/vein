@@ -1,9 +1,9 @@
 /// Reading files that tools leave in a web folder and that name what else lies in it: git's index,
-/// Finder's `.DS_Store` and the entries of an old Subversion.
+/// Finder's `.DS_Store`, and the entries or the database of Subversion.
 namespace vein.fingerprint
 
-/// Paths taken from one such file.
-const MAX_LEFT: u64 = 1000
+/// Paths answered for one such file.
+const MAX_LEFT: u64 = 2000
 const MAX_LISTED_NAME: u64 = 512
 
 /// Folders with other people's code, which says nothing about the site.
@@ -15,7 +15,7 @@ const PAGE_TYPES: [str; 15] = ["php", "phtml", "asp", "aspx", "ashx", "asmx", "j
 
 /// How a path counts as such a file, which is also the source of what it names. Empty for others.
 pub fn leftover(path: str) -> str {
-    for (name, source) in [("/.git/index", "git-index"), ("/.DS_Store", "ds-store"), ("/.svn/entries", "svn-entries")] {
+    for (name, source) in [("/.git/index", "git-index"), ("/.DS_Store", "ds-store"), ("/.svn/entries", "svn-entries"), ("/.svn/wc.db", "svn-db")] {
         if path.ends_with(name) { return source.clone() }
     }
     ""
@@ -131,12 +131,70 @@ fn Names.read_entries(mut n: Names, text: str) {
     }
 }
 
+/// SQLite's number of one to nine bytes, and where it ends. Zero at the end of the data when cut.
+priv fn sqlite_number(data: [u8], at: u64) -> (u64, u64) {
+    let n: u64 = 0
+    for i in 0u64..9 {
+        if at + i >= data.len() { return (0, data.len()) }
+        let b = data[at + i].to_u64()
+        if i == 8 { return ((n << 8) | b, at + 9) }
+        n = (n << 7) | (b % 128)
+        if b < 128 { return (n, at + i + 1) }
+    }
+    (0, data.len())
+}
+
+/// The names in Subversion's database since version 1.7. Its rows are found by how they look, page by
+/// page, as the tree that leads to them may be cut off.
+fn Names.read_database(mut n: Names, data: [u8]) {
+    if data.len() < 100 || !has_bytes(data, 0, "SQLite format 3") { return }
+    let size = std.bytes.load_u16_be(data, 16).to_u64()
+    if size == 1 { size = 65536 }
+    if size < 512 { return }
+    let start = size
+    while start + 8 <= data.len() {
+        let page = data[start..std.num.min(start + size, data.len())]
+        start += size
+        // Leaves of a table. Each cell has a length, a number and the row.
+        if page[0] != 13 { continue }
+        for i in 0..std.bytes.load_u16_be(page, 3).to_u64() {
+            if 10 + i * 2 > page.len() { break }
+            let (_, number) = sqlite_number(page, std.bytes.load_u16_be(page, 8 + i * 2).to_u64())
+            let (_, row) = sqlite_number(page, number)
+            n.add_row(page, row)
+        }
+    }
+}
+
+/// Takes the name from a row of the table `NODES`, whose columns 1, 7 and 10 are the path, whether it
+/// is there, and its kind. A row starts with the types of its columns.
+fn Names.add_row(mut n: Names, page: [u8], row: u64) {
+    let (head, at) = sqlite_number(page, row)
+    if head > page.len() || row + head > page.len() { return }
+    let from = row + head
+    let name = (0u64, 0u64)
+    for column in 0u64..11 {
+        if at >= row + head { return }
+        let (kind, next) = sqlite_number(page, at)
+        at = next
+        let len = if kind >= 12 { (kind - 12) / 2 } else { [0u64, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0][kind] }
+        if len > page.len() || from + len > page.len() { return }
+        let is_text = kind > 12 && kind % 2 == 1
+        if (column == 1 || column == 7 || column == 10) && !is_text { return }
+        if column == 1 { name = (from, from + len) }
+        if column == 7 && !(len == 6 && has_bytes(page, from, "normal")) { return }
+        if column == 10 && !["file", "dir", "symlink"].any({ k => len == k.len() && has_bytes(page, from, k) }) { return }
+        from += len
+    }
+    n.add(page[name.0..name.1])
+}
+
 /// The paths that a reply for such a file names, the most telling first. A file that was cut gives
 /// what arrived.
 pub fn leftover_paths(t: vein.target.Target, path: str, r: vein.http.Response) -> Vec<str> {
     let kind = leftover(path)
     // Two levels up from what lies in `.git` and `.svn`.
-    let inside = if kind == "ds-store" { ".DS_Store" } else if kind == "git-index" { ".git/index" } else { ".svn/entries" }
+    let inside = if kind == "ds-store" { ".DS_Store" } else if kind == "git-index" { ".git/index" } else if kind == "svn-db" { ".svn/wc.db" } else { ".svn/entries" }
     if !path.ends_with(inside) { return [] }
     let n = Names { target: t.clone(), folder: vein.text.slice(path, 0, path.len() - inside.len()) }
     if kind == "ds-store" {
@@ -145,6 +203,8 @@ pub fn leftover_paths(t: vein.target.Target, path: str, r: vein.http.Response) -
         n.read_index(r.raw, 62)
         // With SHA-256 the head is longer.
         if n.seen.is_empty() { n.read_index(r.raw, 74) }
+    } else if kind == "svn-db" {
+        n.read_database(r.raw)
     } else {
         n.read_entries(r.body)
     }

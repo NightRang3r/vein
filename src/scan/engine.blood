@@ -12,7 +12,8 @@ const REREAD_SIZE: u64 = 16_777_216
 /// How often such a map is asked for again when that fails.
 const REREAD_TRIES: u64 = 1
 const MAX_HOPS: u64 = 2
-/// Paths that JSON, plain text and comments mention, and those from files that list their folder.
+/// Paths that JSON, plain text and comments mention, and those from files that list their folder, at
+/// most half of them from one reading.
 const MAX_MENTIONED: u64 = 300
 const MAX_LEFT: u64 = 2000
 const MAX_MUTATED: u64 = 200
@@ -110,6 +111,8 @@ pub struct Engine {
     priv mapped: Set<str>
     /// Paths taken from what findings mention, by source.
     priv mentioned: Map<str, u64>
+    /// Those from files that list their folder, which may be read twice.
+    priv left: Set<str>
     priv later: Set<str>
     /// Source maps to read again, whether one is under way, and how many there were. One at a time
     /// for their size, so they never wait in `redo`.
@@ -152,7 +155,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         findings: [], progress: Progress {}, stopped: "", sources: [],
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
-        errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
+        errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), left: Set.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
@@ -592,7 +595,7 @@ priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.h
         e.rereading = false
         let good = r.status >= 200 && r.status < 300
         // Also uses what arrived before the time ran out.
-        if good { e.read_map(job, r.body) }
+        if good { if vein.fingerprint.leftover(job.path).is_empty() { e.read_map(job, r.body) } else { e.read_mentions(job, r) } }
         if !good || !r.ok() {
             // A block may have swallowed it. Held without its body, and without counting for one.
             e.watch.held.push(Held { tag: r.tag, job, reply: vein.http.Response { status: r.status, error: r.error.clone() } })
@@ -629,7 +632,7 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         if job.tries < REREAD_TRIES {
             e.cut_maps.push_back(Job { tries: job.tries + 1, ..job.clone() })
         } else {
-            vein.console.verbose("Could not read all of the source map ${e.target.at(job.path)}: ${if r.ok() { "status ${r.status}" } else { r.error }}")
+            vein.console.verbose("Could not read all of ${e.target.at(job.path)}: ${if r.ok() { "status ${r.status}" } else { r.error }}")
         }
         return
     }
@@ -1031,7 +1034,14 @@ priv fn Engine.read_mentions(mut e: Engine, job: Job, r: vein.http.Response) nee
     let limit = if left.is_empty() { MAX_MENTIONED } else { MAX_LEFT }
     let count = e.mentioned.lookup(name) ?? 0
     let words: Vec<str> = []
-    for p in paths { if count + words.len() < limit && !e.seen.contains(e.fold(p)) { words.push(p.clone()) } }
+    for p in paths {
+        if count + words.len() >= limit || e.seen.contains(e.fold(p)) || e.left.contains(e.fold(p)) { continue }
+        if !left.is_empty() {
+            if words.len() >= MAX_LEFT / 2 { break }
+            let _ = e.left.insert(e.fold(p))
+        }
+        words.push(p.clone())
+    }
     if words.is_empty() { return }
     if !left.is_empty() { vein.console.info("${vein.console.printable(job.path, 100)} names ${words.len()} new paths") }
     e.mentioned.insert(name.clone(), count + words.len())
@@ -1063,10 +1073,12 @@ priv fn Engine.read_map(mut e: Engine, job: Job, body: str) needs { vein.console
     e.jump(Batch { dir: "/", name: "sourcemap", words, absolute: true, depth: job.depth, hops: job.hops + 1 })
 }
 
-/// Has a source map read again that was cut before the end of its code.
+/// Has a source map read again that was cut before the end of its code, or a file that lists its
+/// folder.
 priv fn Engine.reread_later(mut e: Engine, job: Job, r: vein.http.Response) {
     let useful = job.hops < MAX_HOPS && e.reread < MAX_REREAD && e.mapped.len() < MAX_MAPPED && r.body.len() < REREAD_SIZE
-    if !useful || r.status >= 300 || r.content_type().contains("html") || !vein.fingerprint.is_cut_map(r.body) { return }
+    if !useful || r.status >= 300 || r.content_type().contains("html") { return }
+    if vein.fingerprint.leftover(job.path).is_empty() && !vein.fingerprint.is_cut_map(r.body) { return }
     e.reread += 1
     e.cut_maps.push_back(Job { reread: true, enter: false, ..job.clone() })
 }

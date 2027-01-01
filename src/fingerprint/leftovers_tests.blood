@@ -132,3 +132,45 @@ test "old subversion entries give their names" {
     assert left("/.svn/entries", std.bytes.of_str("\u{c}\n\u{e9}".repeat(200_000)))?.is_empty()
     assert left("/.svn/entries", std.bytes.of_str("\u{c}\n${"\u{e9}".repeat(200_000)}"))?.is_empty()
 }
+
+priv fn text_type(s: str) -> u8 { (s.len() * 2 + 13).to_u8() }
+
+/// One page of a database with a row for each name, and a first page that isn't read.
+priv fn database_of(rows: Vec<(str, str, str)>) -> Vec<u8> {
+    let first = std.bytes.of_str("SQLite format 3")
+    while first.len() < 512 { first.push(0) }
+    first[16] = 2
+    let page: Vec<u8> = []
+    while page.len() < 512 { page.push(0) }
+    page[0] = 13
+    page[4] = rows.len().to_u8()
+    let at: u64 = 200
+    for i in 0..rows.len() {
+        let (name, presence, kind) = rows[i].clone()
+        page[8 + i * 2] = (at / 256).to_u8()
+        page[9 + i * 2] = (at % 256).to_u8()
+        // Its length, its number, and the types of its columns.
+        let row: Vec<u8> = [60, 1, 12, 9, text_type(name), 8, 13, 9, 15, 1, text_type(presence), 0, 0, text_type(kind)]
+        for b in std.bytes.of_str("${name}r\u{7}$presence$kind") { row.push(b) }
+        for b in row {
+            page[at] = b
+            at += 1
+        }
+    }
+    first.append_cloned(page)
+    first
+}
+
+test "subversion's database gives the names that are there" {
+    let data = database_of([("a.php", "normal", "file"), ("gone.php", "not-present", "file"), ("conf", "normal", "dir"), ("x.env", "normal", "file"), ("odd", "normal", "else")])
+    assert left("/app/.svn/wc.db", data)? == ["/app/x.env", "/app/a.php", "/app/conf"]
+    // Cut or broken anywhere, it still ends.
+    for n in 0..data.len() {
+        let _ = left("/.svn/wc.db", data[..n].to_vec())?
+        for b in [0u8, 127, 255] {
+            let bad = data.clone()
+            bad[n] = b
+            let _ = left("/.svn/wc.db", bad)?
+        }
+    }
+}

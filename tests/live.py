@@ -9,7 +9,7 @@ The unit tests replace libcurl with a fake. These go through it, and mostly look
 server saw, since that is where a wrong argument to libcurl shows.
 """
 import contextlib, gzip, hashlib, http.server, itertools, json, os, pathlib, re, shutil, signal
-import socket, socketserver, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
+import socket, socketserver, sqlite3, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
 
 CASE_SECONDS = 40
 CASES, SLOW = [], []
@@ -565,7 +565,7 @@ def large_source_map_cut_short(vein):
             same(got.paths, {"/before", "/after", "/app.js.map"}, "findings")
             # Without any answer, libcurl tries the other open connections first.
             check(3 <= len(site.asked("/app.js.map")) <= (5 if second else 40), f"{len(site.asked('/app.js.map'))} requests for the map")
-            same(got.err.count(f"Could not read all of the source map {site.url}/app.js.map: "), 1, "lines that tell")
+            same(got.err.count(f"Could not read all of {site.url}/app.js.map: "), 1, "lines that tell")
 
 
 @case
@@ -630,8 +630,37 @@ def files_that_list_a_folder(vein):
             same(got.paths, {"/site/.git/index", "/pics/.DS_Store", *more}, "findings")
             if more:
                 same((got.row(more[0])["source"], got.row(more[2])["source"]), ("git-index", "ds-store"), "sources")
-            check(len(site.log) < 1150, f"{len(site.log)} requests")
+            check(len(site.log) < 2150, f"{len(site.log)} requests")
             check(not site.asked("/pics/x.jpg") and not site.asked("/site/logo.png"), "a picture was asked for")
+
+
+def svn_database(names):
+    """A database as Subversion keeps it since 1.7, as far as vein reads it."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder, "wc.db")
+        db = sqlite3.connect(path)
+        db.execute("""CREATE TABLE nodes (wc_id INTEGER NOT NULL, local_relpath TEXT NOT NULL, op_depth INTEGER NOT NULL, parent_relpath TEXT, repos_id INTEGER, repos_path TEXT,
+            revision INTEGER, presence TEXT NOT NULL, moved_here INTEGER, moved_to TEXT, kind TEXT NOT NULL, properties BLOB, depth TEXT, checksum TEXT, PRIMARY KEY (wc_id, local_relpath, op_depth))""")
+        db.executemany("INSERT INTO nodes VALUES (1, ?, 0, '', 1, 'trunk/' || ?, 1000, ?, NULL, NULL, 'file', X'2829', NULL, '$sha1$0123456789012345678901234567890123456789')",
+            [(n, n, "not-present" if n.startswith("gone") else "normal") for n in names])
+        db.commit()
+        db.close()
+        return path.read_bytes()
+
+
+@case
+def long_lists_of_files(vein):
+    """a git index or Subversion database above the limit is read to its end, where the telling name is"""
+    names = ["gone.env", *(f"docs/{i:05}-{'x' * 30}.html" for i in range(16000)), "zoo/käse 1.env"]
+    for path, body, source in [("/.git/index", git_index(names[1:]), "git-index"), ("/.svn/wc.db", svn_database(names), "svn-db")]:
+        check(len(body) > 1 << 20, "the file is too short")
+        with Site(planted("gone.env", "zoo/k%C3%A4se%201.env")) as site:
+            site.routes[path] = reply(body, kind="application/octet-stream")
+            got = vein.run("-u", site.url, "-rl", 0, "-nm", *vein.words([path[1:], *misses(20)]))
+            same(got.paths, {path, "/zoo/k%C3%A4se%201.env"}, "findings")
+            same(got.row("/zoo/k%C3%A4se%201.env")["source"], source, "source")
+            same(len([r for r in site.log if r.path == path]), 2, "requests for the file")
+            check(len(site.log) < 2150, f"{len(site.log)} requests")
 
 
 @case

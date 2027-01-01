@@ -54,11 +54,11 @@ Hits are read again, and add to the scan:
 
 - links and script endpoints are followed, also those in scripts that are loaded later, within the same limit of 50. These scripts are not reported
 - OpenAPI and Swagger descriptions, in JSON or YAML, are read for the paths they list
-- source maps are read for the routes in the site's original code. One that is cut at the 1 MiB vein reads of a response (`-rsr`) before its code ends is requested once more and read up to 16 MiB, for at most five maps per target. If that fails, it is tried once more later, and `-v` shows when it fails again
-- files that list their folder are read for the names in them: git's index (`.git/index`), `.DS_Store` and the `.svn/entries` of old Subversion versions. Settings, backups and server-side pages are tried first, assets and third-party folders are left out, and nothing is downloaded from the repository itself
+- source maps are read for the routes in the site's original code. One that is cut at the 1 MiB vein reads of a response (`-rsr`) before its code ends is requested once more and read up to 16 MiB, for at most five such files per target. If that fails, it is tried once more later, and `-v` shows when it fails again
+- files that list their folder are read for the names in them: git's index (`.git/index`), `.DS_Store`, and Subversion's `.svn/wc.db` or older `.svn/entries`. Long ones are read up to 16 MiB, like source maps. Settings, backups and server-side pages are tried first, assets and third-party folders are left out, and nothing is downloaded from the repository itself
 - JSON replies, `security.txt` and other small plain texts are read for paths and addresses on the target, at most 20 from one folder per reply, so a long list of products doesn't use up the scan
 - paths in HTML comments are tried, like `<!-- old admin: /admin-old/ -->`
-- forms, scripts and API descriptions also tell which method an endpoint takes. Many servers answer 404 to GET where only POST works, so such endpoints are [listed as not checked](results.md#endpoints-that-were-not-checked), up to 500 per target
+- forms, scripts and API descriptions also tell which method an endpoint takes, or both where a script chooses between two. Many servers answer 404 to GET where only POST works, so such endpoints are [listed as not checked](results.md#endpoints-that-were-not-checked), up to 500 per target
 - numbers missing from a row are tried: where `/reports/1.html`, 2, 3 and 5 exist, vein asks for 4 and for two beyond each end, at most 24 per row and 200 per target
 - words a page uses are tried as paths
 - backup names are tried next to files, like `config.php.bak` and `config_old.php`
