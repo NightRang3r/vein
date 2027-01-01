@@ -137,3 +137,19 @@ test "sitemaps cost a few requests at most" {
         assert vein.http.Http.stats().requests == 3 + MAX_SITEMAPS
     }
 }
+
+test "a robots.txt may name a sitemap of plain text" {
+    let plain = vein.http.Response { status: 200, body: "https://a.test/listed\nhttps://b.test/away\n", headers: [vein.http.Header { name: "content-type", value: "text/plain; charset=utf-8" }] }
+    let many = vein.http.Response { body: std.text.join(["https://a.test/many/$i" for i in 0u64..900], "\n"), ..plain.clone() }
+    let site = vein.http.Site { fallback: html(200, "x", "https://a.test/wrong\nhttps://a.test/error\n<p>{path} was not found") }
+        .with("/robots.txt", js("Sitemap: https://a.test/sitemap.txt\nSitemap: https://a.test/gone.txt\nSitemap: https://a.test/many.txt"))
+        .with("/sitemap.txt", plain)
+        .with("/many.txt", many)
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let out = Profile {}
+        let b = Board.new([])
+        read_well_known(vein.target.parse("https://a.test")?, mut out, mut b)
+        assert out.paths.contains("/listed") && out.paths.contains("/many/1") && !out.paths.contains("/away")
+        assert !out.paths.contains("/wrong") && !out.paths.contains("/error") && out.paths.len() == MAX_SITEMAP_PATHS
+    }
+}

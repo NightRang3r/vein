@@ -227,6 +227,35 @@ priv fn sitemap_text(r: vein.http.Response) -> str {
     std.text.from_utf8_lossy(out)
 }
 
+/// The paths in a sitemap of plain text, with an address on each line. The first one tells it from
+/// any other text. The last line of a cut file may not be whole.
+priv fn listed_paths(t: vein.target.Target, text: str, cut: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let first = true
+    let from: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    while from < text.len() && out.len() < MAX_SITEMAP_PATHS {
+        let end = text.find_from("\n", from) ?? text.len()
+        if cut && end == text.len() { break }
+        let line = vein.text.slice(text, from, end).trim()
+        from = end + 1
+        if line.is_empty() { continue }
+        if line.starts_with("https://") || line.starts_with("http://") {
+            if t.resolve("/", line) is .Some(path) && path != "/" && seen.insert(path.clone()) { out.push(path) }
+        } else if first {
+            return out
+        }
+        first = false
+    }
+    out
+}
+
+/// The paths of a sitemap in either format. `text` is what its reply holds.
+priv fn sitemap_entries(t: vein.target.Target, r: vein.http.Response, text: str) -> Vec<str> {
+    if text.contains("<loc>") || r.content_type().contains("html") { return sitemap_paths(t, text) }
+    listed_paths(t, text, r.truncated || text.len() >= MAX_UNPACKED)
+}
+
 /// Whether a page is the server's own index of a directory.
 pub fn is_listing(p: Page) -> bool {
     let title = p.title.lower()

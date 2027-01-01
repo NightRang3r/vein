@@ -169,7 +169,7 @@ priv fn read_sitemaps(t: vein.target.Target, first: vein.http.Response, listed: 
         if r.status != 200 { continue }
         let text = sitemap_text(r)
         if !is_sitemap_index(text) {
-            found.push(sitemap_paths(t, text))
+            found.push(sitemap_entries(t, r, text))
             continue
         }
         for p in sitemap_files(t, text) {
@@ -178,7 +178,7 @@ priv fn read_sitemaps(t: vein.target.Target, first: vein.http.Response, listed: 
     }
     for r in vein.http.fetch_all([vein.http.Request { url: t.at(p), want_raw: true } for p in children]) {
         let text = sitemap_text(r)
-        if r.status == 200 && !is_sitemap_index(text) { found.push(sitemap_paths(t, text)) }
+        if r.status == 200 && !is_sitemap_index(text) { found.push(sitemap_entries(t, r, text)) }
     }
     // In turns, so a long list of posts leaves room for the pages and categories.
     let seen: Set<str> = Set.new()

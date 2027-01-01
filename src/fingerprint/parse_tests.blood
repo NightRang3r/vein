@@ -137,6 +137,19 @@ test "sitemaps full of openings that never close take no time" {
     assert sitemap_paths(t, "<loc>/same</loc>".repeat(50_000)) == ["/same"]
 }
 
+test "sitemaps of plain text" {
+    let t = vein.target.parse("https://a.com")?
+    let list = "\u{feff}\r\n  https://a.com/one?x=1 \r\nhttps://b.com/away\nhttps://A.com/caf\u{e9}\n# note\n/rooted\nftp://a.com/x\nhttps://a.com/one\nhttps://a.com/is not one\nhttps://a.com/\nhttps://a.com/last"
+    assert listed_paths(t, list, false) == ["/one", "/caf\u{e9}", "/last"]
+    assert listed_paths(t, list, true) == ["/one", "/caf\u{e9}"]
+    for end in 0..list.len() { if list.is_char_boundary(end) { assert listed_paths(t, vein.text.slice(list, 0, end), true).len() <= 2 } }
+    for other in ["", "\n", "Not found", "See\nhttps://a.com/x", "<p>\nhttps://a.com/x\n</p>", "{\"url\":\n\"https://a.com/x\"}"] { assert listed_paths(t, other, false).is_empty() }
+    assert listed_paths(t, std.text.join(["https://a.com/$i" for i in 0u64..3000], "\n"), false).len() == MAX_SITEMAP_PATHS
+    assert listed_paths(t, "https://a.com/x${"\n".repeat(1_000_000)}", false) == ["/x"]
+    let packed = vein.http.Response { raw: std.compress.gzip.compress(std.bytes.of_str("https://a.com/packed\n")) }
+    assert sitemap_entries(t, packed, sitemap_text(packed)) == ["/packed"]
+}
+
 test "packed sitemaps" {
     let t = vein.target.parse("https://a.com")?
     let packed = std.text.from_hex("1f8b08000000000000ffb3292dca294e2db1b301d2763639f9c97619252505c556fafa897ac9f9b9fa0589c9d9a92936fa20191b7db0227da81600b66b75293b000000")?
