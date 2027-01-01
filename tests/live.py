@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""End-to-end tests: the built binary against servers on 127.0.0.1, without internet access.
+
+    python3 tests/live.py bin/vein              every case, in under a minute
+    python3 tests/live.py bin/vein proxy rate   only cases with these words in their name
+    python3 tests/live.py bin/vein --slow       also the ones that take half a minute each
+
+The unit tests replace libcurl with a fake. These go through it, and mostly look at what the
+server saw, since that is where a wrong argument to libcurl shows.
+"""
+import contextlib, gzip, http.server, itertools, json, os, pathlib, re, shutil, signal
+import socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
+
+CASE_SECONDS = 40
+CASES, SLOW = [], []
+
+
+class Failed(Exception):
+    pass
+
+
+class Skipped(Exception):
+    pass
+
+
+def check(ok, message):
+    if not ok:
+        raise Failed(message)
+
+
+def same(got, want, what):
+    if isinstance(want, set):
+        twice = sorted({g for g in got if got.count(g) > 1}) if isinstance(got, list) else []
+        check(not twice, f"{what}: more than once: {twice[:10]}")
+        got = set(got)
+        check(got == want, f"{what}: missing {sorted(want - got)}, unexpected {sorted(got - want)[:10]}")
+    check(got == want, f"{what}: got {got!r:.300}, expected {want!r:.300}")
+
+
+def case(function):
+    CASES.append(function)
+    return function
+
+
+def known(bug):
+    """Marks a case that fails for a bug in vein, and tells when it no longer does."""
+    def mark(function):
+        function.bug = bug
+        return case(function)
+    return mark
+
+
+def slow(function):
+    SLOW.append(function)
+    return function
+
+
+# The server
+
+def reply(body="", status=200, *headers, kind="text/html", length=None):
+    """A raw answer. `length` overrides the announced length, False leaves it out."""
+    body = body.encode() if isinstance(body, str) else body
+    lines = [f"HTTP/1.1 {status} Status", f"Content-Type: {kind}", *headers]
+    if length is not False:
+        lines.append(f"Content-Length: {len(body) if length is None else length}")
+    return "\r\n".join(lines).encode("latin-1") + b"\r\n\r\n" + body
+
+
+def chunked(body, *headers, size=1000):
+    parts = [body[i:i + size] for i in range(0, len(body), size)] + [b""]
+    return reply(b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in parts), 200, "Transfer-Encoding: chunked", *headers, length=False)
+
+
+def planted(*names):
+    """Pages that differ in size, so none is taken for a copy of another."""
+    return {f"/{n}": reply(f"<title>Page {n}</title>" + "text " * (20 + 7 * i)) for i, n in enumerate(names)}
+
+
+def misses(count):
+    return [f"miss{i:04}" for i in range(count)]
+
+
+class Request:
+    def __init__(self, handler, body):
+        self.method, self.target = handler.requestline.split(" ")[:2]
+        self.path = self.target.split("?")[0]
+        self.headers, self.body = handler.headers, body
+        self.connection, self.at = handler.number, time.monotonic()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def setup(self):
+        super().setup()
+        self.number = next(self.server.numbers)
+
+    def handle(self):
+        # A scan without a scheme tries https first. Waiting for a line in that would take forever.
+        if not self.server.tls and self.connection.recv(1, socket.MSG_PEEK) == b"\x16":
+            return
+        super().handle()
+
+    def log_message(self, *_):
+        pass
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return self.answer
+        raise AttributeError(name)
+
+    def answer(self):
+        site = self.server
+        request = Request(self, self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        with site.lock:
+            site.log.append(request)
+            site.active += 1
+            site.peak = max(site.peak, site.active)
+        try:
+            data = site.routes.get(request.path, site.missing)
+            if callable(data):
+                data = data(request)
+        finally:
+            # Before the answer goes out, or the client's next request could overlap with this one.
+            with site.lock:
+                site.active -= 1
+        if callable(data):
+            self.close_connection = True
+            return data(self.connection)
+        if not data:
+            self.close_connection = True
+            return
+        head, _, _ = data.partition(b"\r\n\r\n")
+        self.wfile.write(head + b"\r\n\r\n" if request.method == "HEAD" else data)
+        if site.hang_up or b"\r\nConnection: close" in head:
+            self.close_connection = True
+
+
+class Site(socketserver.ThreadingTCPServer):
+    """Answers paths from `routes`: raw bytes, or a function of the request that answers bytes,
+    nothing to hang up, or a function that takes over the socket. Keeps every request in `log`."""
+    daemon_threads = True
+    block_on_close = False
+    request_queue_size = 128
+
+    def __init__(self, routes=(), missing=None, tls=None, hang_up=False):
+        self.routes = {"/": reply("<title>Home</title>welcome"), **dict(routes)}
+        self.missing = missing or reply("<title>Not found</title>nothing here", 404)
+        self.tls, self.hang_up = tls, hang_up
+        self.log, self.problems, self.lock = [], [], threading.Lock()
+        self.active = self.peak = 0
+        self.numbers, self.closing = itertools.count(1), threading.Event()
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.port = self.server_address[1]
+        self.url = f"{'https' if tls else 'http'}://127.0.0.1:{self.port}"
+
+    def __enter__(self):
+        threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
+        return self
+
+    def __exit__(self, kind, *_):
+        self.closing.set()
+        self.shutdown()
+        self.server_close()
+        if kind is None:
+            check(not self.problems, f"the test server failed: {self.problems[:1]}")
+
+    def finish_request(self, request, address):
+        if not self.tls:
+            return super().finish_request(request, address)
+        with self.tls.wrap_socket(request, server_side=True) as secure:
+            super().finish_request(secure, address)
+
+    def handle_error(self, *_):
+        # Clients hang up all the time. Anything else is a mistake in a case.
+        if not isinstance(sys.exc_info()[1], OSError):
+            self.problems.append(repr(sys.exc_info()[1]))
+
+    def asked(self, path, method=None):
+        return [r for r in list(self.log) if r.path == path and method in (None, r.method)]
+
+
+# The client
+
+class Result:
+    def __init__(self, code, out, err, seconds):
+        self.code, self.err, self.seconds = code, err, seconds
+        try:
+            self.rows = [json.loads(line) for line in out.decode().splitlines()]
+        except ValueError as e:
+            raise Failed(f"stdout is not JSON lines: {e}: {out[:300]!r}")
+        self.paths = [r.get("path") for r in self.rows]
+
+    def row(self, path):
+        found = [r for r in self.rows if r["path"] == path]
+        check(len(found) == 1, f"{path} was reported {len(found)} times")
+        return found[0]
+
+
+class Vein:
+    """Starts the binary in a directory of its own, and keeps what a failure report needs."""
+
+    def __init__(self, binary, home):
+        self.binary, self.home, self.running = binary, home, set()
+        self.fresh()
+
+    def fresh(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp(dir=self.home))
+        self.deadline = time.monotonic() + CASE_SECONDS
+        self.last = ""
+
+    def file(self, name, content):
+        path = self.dir / name
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return str(path)
+
+    def start(self, *flags):
+        # Nothing of the caller's environment but this: a proxy set there would get the requests.
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir), "XDG_CONFIG_HOME": str(self.dir)}
+        command = [self.binary, "-duc", "-j", *map(str, flags)]
+        self.last = "$ " + " ".join(c if len(c) < 200 else c[:200] + "..." for c in command)
+        process = subprocess.Popen(command, env=env, cwd=self.dir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.running.add(process)
+        process.began = time.monotonic()
+        return process
+
+    def finish(self, process, code=0):
+        try:
+            out, err = process.communicate(timeout=max(1, self.deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            out, err = process.communicate()
+            self.last += "\n" + err.decode(errors="replace")
+            raise Failed(f"no end after {CASE_SECONDS} seconds")
+        self.running.discard(process)
+        self.last += "\n" + err.decode(errors="replace")
+        same(process.returncode, code, "exit status")
+        return Result(process.returncode, out, err.decode(errors="replace"), time.monotonic() - process.began)
+
+    def run(self, *flags):
+        return self.finish(self.start(*flags))
+
+    def fingerprint(self, *flags):
+        rows = self.run(*flags, "-fpo").rows
+        same(len(rows), 1, "fingerprints")
+        return rows[0]
+
+    def words(self, words):
+        return ["-w", self.file("words.txt", "\n".join(words) + "\n")]
+
+    def plain(self, words, *flags):
+        """Flags for a scan of just these words, as fast as it goes."""
+        return [*self.words(words), "-nfp", "-na", "-nm", *([] if "-rl" in flags else ["-rl", 0]), *flags]
+
+    def stop_all(self):
+        for process in list(self.running):
+            process.kill()
+            process.wait()
+
+
+# Finding things
+
+@case
+def ordinary_scan(vein):
+    """an ordinary scan finds exactly what is there"""
+    there = planted("admin/", "login.php", "backup.zip", "deep/er/file.txt", "about")
+    there["/"] = reply('<title>Home</title><a href="/about">About us</a>')
+    with Site(there) as site:
+        got = vein.run("-u", site.url, "-rl", 0, *vein.words(misses(150) + ["admin/", "login.php", "backup.zip", "deep/er/file.txt"] + misses(300)[150:]))
+        same(got.paths, {"/admin/", "/login.php", "/backup.zip", "/deep/er/file.txt", "/about"}, "findings")
+        row = got.row("/login.php")
+        same((row["url"], row["status_code"], row["title"], row["method"]), (f"{site.url}/login.php", 200, "Page login.php", "GET"), "row")
+        same(row["content_length"], len(there["/login.php"].split(b"\r\n\r\n")[1]), "length")
+
+
+@case
+def automatic_lists(vein):
+    """the built-in lists find common paths without any help"""
+    with Site({**planted("admin", ".env"), "/.git/HEAD": reply("ref: refs/heads/main\n", kind="text/plain")}) as site:
+        got = vein.run("-u", site.url, "-rl", 0)
+        same(got.paths, {"/admin", "/.env", "/.git/HEAD"}, "findings")
+
+
+@case
+def one_page_for_everything(vein):
+    """a site that answers 200 to everything yields only the real pages"""
+    with Site(planted("admin", "config.php", "api/users"), missing=reply("<title>App</title>" + "shell " * 50)) as site:
+        got = vein.run("-u", site.url, "-rl", 0, *vein.words(misses(100) + ["admin", "config.php", "api/users", ".env", "x.html"]))
+        same(got.paths, {"/admin", "/config.php", "/api/users"}, "findings")
+
+
+@case
+def scheme_fallback(vein):
+    """a target without a scheme falls back from https to http"""
+    with Site(planted("here")) as site:
+        got = vein.run("-u", f"127.0.0.1:{site.port}", *vein.plain(["here", *misses(10)]))
+        same(got.row("/here")["url"], f"{site.url}/here", "url")
+
+
+# What goes out
+
+@case
+def headers_arrive(vein):
+    """headers, cookies and the user agent go with every request"""
+    many = {f"X-Many-{i}": f"value {i}" for i in range(60)}
+    given = {"X-Test": "one, two: three", "Cookie": "sid=abc; theme=dark", **many}
+    with Site(planted("here")) as site:
+        flags = itertools.chain.from_iterable(("-H", f"{k}: {v}") for k, v in given.items())
+        got = vein.run("-u", site.url, "-rl", 0, "-ua", "tester/1.0 (ü)", *flags, *vein.words(["here", *misses(20)]))
+        same(got.paths, {"/here"}, "findings")
+        for r in site.log:
+            for name, value in {**given, "Host": f"127.0.0.1:{site.port}"}.items():
+                same(r.headers.get_all(name), [value], f"{name} of {r.method} {r.path}")
+            same(r.headers["User-Agent"].encode("latin-1").decode(), "tester/1.0 (ü)", "user agent")
+            check("gzip" in r.headers.get("Accept-Encoding", ""), "compressed answers were not asked for")
+
+
+@case
+def methods_without_body(vein):
+    """POST and PUT without a body announce length 0, GET and HEAD nothing"""
+    # Of different sizes, since the same answer to another method is left out.
+    sizes = {"GET": 5, "POST": 15, "PUT": 25, "DELETE": 35}
+    with Site({"/here": lambda r: reply("answer " * sizes[r.method])}) as site:
+        got = vein.run("-u", site.url, "-x", ",".join(sizes), *vein.plain(["here", *misses(10)]))
+        same([(r["method"], r["path"]) for r in got.rows], {(m, "/here") for m in sizes}, "findings")
+        for r in site.log:
+            same(r.body, b"", f"body of {r.method}")
+            if r.method != "DELETE":
+                same(r.headers.get("Content-Length"), "0" if r.method in ("POST", "PUT") else None, f"length of {r.method}")
+
+
+@case
+def head_requests(vein):
+    """HEAD doesn't wait for a body, and reports the announced length"""
+    with Site({"/here": reply("x" * 4321)}) as site:
+        got = vein.run("-u", site.url, "-x", "HEAD", *vein.plain(["here", *misses(20)]))
+        same(got.paths, {"/here"}, "findings")
+        same(got.row("/here")["content_length"], 4321, "length")
+        same({r.method for r in site.log if r.path != "/"}, {"HEAD"}, "methods")
+        check(got.seconds < 9, f"took {got.seconds:.1f} s, as if it waited for bodies")
+
+
+@case
+def bodies_arrive(vein):
+    """-body arrives byte for byte, also a large one from a file"""
+    text, large = '{"name":"Zoë","n":1}', "field=" + "0123456789" * 130_000
+    here = {"/here": lambda r: reply("stored " * 9, 201) if r.body else reply("", 400)}
+    for given, want, kind, extra in [
+        (text, text, "application/json", []),
+        (text, text, "text/x-own", ["-H", "Content-Type: text/x-own"]),
+        # libcurl would announce one this size with Expect: 100-continue and wait.
+        ("@" + vein.file("body.txt", large + "\n"), large, "application/x-www-form-urlencoded", ["-x", "PUT"]),
+    ]:
+        with Site(here) as site:
+            got = vein.run("-u", site.url, "-body", given, *extra, *vein.plain(["here", "gone"]))
+            same(got.paths, {"/here"}, "findings")
+            sent = site.asked("/here")
+            check(sent, "/here was never requested")
+            for r in sent:
+                same((r.method, r.body.decode(), r.headers.get_all("Content-Type")), ("PUT" if extra[:1] == ["-x"] else "POST", want, [kind]), "request")
+                same(r.headers.get("Expect"), None, "Expect")
+
+
+@case
+def saved_request(vein):
+    """-rr sends the method, headers, cookies and body of a saved request"""
+    with Site({"/api/item": lambda r: reply("changed " * 9) if r.method == "PATCH" else reply("", 404)}) as site:
+        raw = (f"PATCH /api/item?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{site.port}\r\nUser-Agent: saved/2\r\nCookie: sid=saved\r\n"
+               "X-Token: t0k=en\r\nContent-Type: text/plain\r\nIf-None-Match: \"old\"\r\nContent-Length: 9\r\n\r\nkeep=this")
+        got = vein.run("-rr", vein.file("request.txt", raw), *vein.words(misses(10)), "-rl", 0)
+        same([(r["method"], r["path"]) for r in got.rows], {("PATCH", "/api/item")}, "findings")
+        for r in site.log:
+            same([r.headers[n] for n in ("User-Agent", "Cookie", "X-Token", "If-None-Match")], ["saved/2", "sid=saved", "t0k=en", None], "headers")
+        for r in site.asked("/api/item", "PATCH"):
+            same((r.body, r.headers["Content-Type"]), (b"keep=this", "text/plain"), "request")
+
+
+# What comes back
+
+@case
+def encoded_bodies(vein):
+    """gzip, deflate and chunked bodies are read as their content"""
+    def text(name):
+        return f"<title>{name}</title>{name} ".encode() + b"content " * 700
+    with Site({
+        "/gzip": reply(gzip.compress(text("gzip")), 200, "Content-Encoding: gzip"),
+        "/deflate": reply(zlib.compress(text("deflate")), 200, "Content-Encoding: deflate"),
+        "/chunked": chunked(text("chunked")),
+        "/both": chunked(gzip.compress(text("both")), "Content-Encoding: gzip", size=7),
+    }) as site:
+        names = ["gzip", "deflate", "chunked", "both"]
+        got = vein.run("-u", site.url, *vein.plain(names + misses(20)))
+        same(got.paths, {f"/{n}" for n in names}, "findings")
+        for n in names:
+            same((got.row(f"/{n}")["title"], got.row(f"/{n}")["content_length"]), (n, len(text(n))), n)
+
+
+@case
+def body_above_limit(vein):
+    """a body above -rsr is cut, and its announced length reported"""
+    size = 3_000_000
+    with Site({**planted("small"), "/large": reply("large " * (size // 6)), "/endless": chunked(b"chunk " * (size // 6), size=8000)}) as site:
+        got = vein.run("-u", site.url, "-rsr", 2048, *vein.plain(["large", "endless", "small", *misses(20)]))
+        same(got.paths, {"/large", "/endless", "/small"}, "findings")
+        same(got.row("/large")["content_length"], size, "announced length")
+        check(2048 <= got.row("/endless")["content_length"] < size, "a body without a length was not cut")
+
+
+@case
+def wrong_lengths(vein):
+    """a wrong Content-Length spoils only its own request, which is tried again"""
+    once = iter([reply("half", length=400)])
+    with Site({
+        **planted("before", "after"),
+        "/cut": lambda r: reply("half", 200, "Connection: close", length=400),
+        "/cut-once": lambda r: next(once, reply("whole " * 50)),
+        "/more": reply("12345 and more than announced", 200, "Connection: close", length=5),
+    }, hang_up=True) as site:
+        got = vein.run("-u", site.url, *vein.plain(["before", "cut", "cut-once", "more", "after", *misses(20)]))
+        check({"/before", "/after", "/cut-once", "/more"} <= set(got.paths), f"findings: {got.paths}")
+        same(got.row("/cut-once")["content_length"], 300, "length of the second try")
+        same(got.row("/more")["content_length"], 5, "length")
+        check(len(site.asked("/cut")) >= 2, "a broken answer was not asked for again")
+
+
+@case
+def no_answer(vein):
+    """a connection closed without an answer doesn't stop the scan"""
+    with Site({**planted("before", "after"), "/drop": lambda r: None}) as site:
+        got = vein.run("-u", site.url, *vein.plain(["before", "drop", "after", *misses(40)]))
+        same(got.paths, {"/before", "/after"}, "findings")
+        check(site.asked("/drop"), "/drop was never requested")
+
+
+@case
+def slow_answer(vein):
+    """an answer slower than -timeout is given up"""
+    with Site(planted("before", "after")) as site:
+        site.routes["/slow"] = lambda r: site.closing.wait(30) and None
+        got = vein.run("-u", site.url, "-timeout", 1, "-retries", 0, *vein.plain(["before", "slow", "after", *misses(20)]))
+        same(got.paths, {"/before", "/after"}, "findings")
+        check(site.asked("/slow"), "/slow was never requested")
+        check(got.seconds < 20, f"took {got.seconds:.1f} s")
+
+
+@case
+def odd_bytes(vein):
+    """NUL bytes, broken UTF-8 and letters that grow in lowercase are survived"""
+    binary = bytes(range(256)) * 20
+    turkish = "<title>İstanbul</title>" + "İ" * 300 + '<A HREF="/behind">x</A><p>' + "İI " * 99
+    with Site({
+        **planted("behind"),
+        "/": reply("İ" * 99 + "<TITLE>Ana sayfa İ</TITLE>"),
+        "/binary": reply(binary, 200, "X-Odd: \xff\xfe", kind="application/octet-stream"),
+        "/latin": reply("<title>Caf\xe9</title>".encode("latin-1") + b"\0\0 text \xff" * 9),
+        "/turkish": reply(turkish),
+    }) as site:
+        got = vein.run("-u", site.url, "-rl", 0, *vein.words(["binary", "latin", "turkish", *misses(20)]))
+        same(got.paths, {"/binary", "/latin", "/turkish", "/behind"}, "findings")
+        same(got.row("/binary")["content_length"], len(binary), "length of the binary page")
+        same(got.row("/turkish")["title"], "İstanbul", "title")
+        check(got.row("/latin")["title"].startswith("Caf"), "no title for the latin-1 page")
+
+
+@case
+def many_headers(vein):
+    """an answer with a thousand headers is read to the last one"""
+    many = [f"X-Filler-{i}: {i:030}" for i in range(1000)]
+    with Site({
+        **planted("before", "after"),
+        "/many": reply("", 302, *many, "Location: /last-header"),
+        # More than libcurl takes.
+        "/flood": reply("flood", 200, *many * 10),
+    }) as site:
+        got = vein.run("-u", site.url, *vein.plain(["before", "many", "flood", "after", *misses(20)]))
+        check({"/before", "/many", "/after"} <= set(got.paths), f"findings: {got.paths}")
+        same(got.row("/many")["location"], "/last-header", "location")
+
+
+# Connections and pace
+
+@case
+def connections_are_reused(vein):
+    """connections are kept open, and no more than -c used at once"""
+    def brief(r):
+        time.sleep(0.005)
+        return reply("nothing", 404)
+    with Site(planted("here"), missing=brief) as site:
+        got = vein.run("-u", site.url, "-c", 4, *vein.plain(misses(200) + ["here"]))
+        same(got.paths, {"/here"}, "findings")
+        used = len({r.connection for r in site.log})
+        check(used < len(site.log) / 4, f"{used} connections for {len(site.log)} requests")
+        check(1 < site.peak <= 4, f"{site.peak} requests at once")
+
+
+@case
+def connections_are_closed(vein):
+    """servers that close every connection, with or without a word, lose nothing"""
+    for hang_up in (False, True):
+        names = [f"real{i}" for i in range(8)]
+        there = {p: a if hang_up else a.replace(b"\r\n", b"\r\nConnection: close\r\n", 1) for p, a in planted(*names).items()}
+        gone = reply("nothing", 404) if hang_up else reply("nothing", 404, "Connection: close")
+        words = [w for i in range(8) for w in [names[i], *misses(200)[i * 25:i * 25 + 25]]]
+        with Site(there, missing=gone, hang_up=hang_up) as site:
+            got = vein.run("-u", site.url, "-retries", 3, *vein.plain(words))
+            same(got.paths, set(there), "findings")
+
+
+@case
+def too_many_requests(vein):
+    """429 with Retry-After pauses the scan, and the path is still found"""
+    refused = []
+    def limited(r):
+        refused.append(r.at)
+        return reply("slow down", 429, "Retry-After: 2") if len(refused) == 1 else reply("<title>Limited</title>" + "text " * 40)
+    with Site({"/limited": limited}) as site:
+        # One at a time, so nothing is under way when the answer comes.
+        got = vein.run("-u", site.url, "-c", 1, *vein.plain(misses(20) + ["limited"] + misses(40)[20:]))
+        same(got.paths, {"/limited"}, "findings")
+        check(len(refused) > 1, "/limited was not asked for again")
+        early = [r.path for r in site.log if 0 < r.at - refused[0] < 1.9]
+        check(not early, f"requested during the pause: {early[:5]}")
+
+
+@case
+def rate_limit(vein):
+    """-rl holds, seen from the server"""
+    with Site(planted("here")) as site:
+        got = vein.run("-u", site.url, *vein.plain(["here", *misses(60)], "-rl", 25))
+        same(got.paths, {"/here"}, "findings")
+        # Only too fast is wrong: a busy machine may be slower, and may bunch up a few requests.
+        rate = (len(site.log) - 1) / (site.log[-1].at - site.log[0].at)
+        check(rate < 25 * 1.4, f"{rate:.0f} requests per second instead of 25")
+
+
+@case
+def targets_in_parallel(vein):
+    """two hosts are scanned at the same time, and keep their findings apart"""
+    met = threading.Barrier(2)
+    def meet(r):
+        # Each waits for the other, which only works while both scans run.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            met.wait(8)
+        return reply("nothing", 404)
+    with Site({**planted("first"), "/meet": meet}) as one, Site({**planted("second"), "/meet": meet}) as two:
+        # Names, since targets on one host take turns.
+        hosts = [one.url, f"http://localhost:{two.port}"]
+        got = vein.run("-l", vein.file("targets.txt", "\n".join(hosts)), *vein.plain(["meet", "first", "second", *misses(30)]))
+        check(not met.broken, "the second scan waited for the first")
+        same([r["url"] for r in got.rows], {f"{hosts[0]}/first", f"{hosts[1]}/second"}, "findings")
+
+
+# Scope
+
+@case
+def excluded_paths(vein):
+    """-ep paths are never requested, however they come up"""
+    there = planted("privateer", "open/", "open/page")
+    there["/"] = reply('<title>Home</title><a href="/private/linked">x</a> <a href="/user/logout">bye</a> <a href="/open/">o</a><script src="/private/app.js"></script>')
+    there["/robots.txt"] = reply("User-agent: *\nDisallow: /private/robots\nDisallow: /open/page\n", kind="text/plain")
+    there["/go"] = reply("", 302, "Location: /private/target")
+    there["/favicon.ico"] = reply("", 302, "Location: /private/icon")
+    with Site(there) as site:
+        words = ["private", "private/", "private/word", "%70rivate/encoded", "open/../private/dots", "PRIVATE/upper", "logout", "privateer", "go", *misses(20)]
+        got = vein.run("-u", site.url, "-rl", 0, "-r", "-ep", "/private,logout", *vein.words(words))
+        check({"/privateer", "/open/", "/open/page", "/go"} <= set(got.paths), f"findings: {got.paths}")
+        for r in site.log:
+            path = os.path.normpath(urllib.parse.unquote(r.path)).lower()
+            check(not re.match(r"/+private(/|$)", path) and "logout" not in path, f"{r.method} {r.target} was requested")
+
+
+@case
+def redirects_on_the_host(vein):
+    """redirects on the same host are followed to what they lead to"""
+    there = {**planted("new-place", "app/inside", "app/"), "/": reply("", 302, "Location: /app/"), "/old": reply("", 301, "Location: /new-place")}
+    with Site(there) as site:
+        got = vein.run("-u", site.url, "-rl", 0, *vein.words(["old", "app/inside", *misses(20)]))
+        check({"/old", "/new-place", "/app/inside"} <= set(got.paths), f"findings: {got.paths}")
+        same((got.row("/old")["status_code"], got.row("/old")["location"]), (301, "/new-place"), "redirect")
+
+
+@case
+def redirects_to_another_host(vein):
+    """another host gets no request without -fr, and the scan with it"""
+    for follow in (False, True):
+        with Site(planted("theirs")) as other:
+            away = f"http://localhost:{other.port}"
+            with Site({**planted("ours"), "/": reply("", 302, f"Location: {away}/"), "/out": reply("", 302, f"Location: {away}/theirs")}) as site:
+                got = vein.run("-u", site.url, "-rl", 0, *(["-fr"] if follow else []), *vein.words(["ours", "theirs", "out", *misses(20)]))
+                if follow:
+                    same([r["url"] for r in got.rows], {f"{away}/theirs"}, "findings")
+                else:
+                    same([r.target for r in other.log], [], "requests to the other host")
+                    same(got.paths, {"/ours", "/out"}, "findings")
+                    same(got.row("/out")["location"], f"{away}/theirs", "location")
+
+
+# TLS and proxies
+
+NAMES = {"vein.test", "api.vein.test", "*.dev.vein.test"}
+
+
+def secure(vein, version=None):
+    """A server context with a fresh self-signed certificate, for one TLS version or any."""
+    if not shutil.which("openssl"):
+        raise Skipped("openssl is not installed")
+    # A file instead of -addext, which not every LibreSSL has.
+    config = vein.file("openssl.cnf", "[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=more\n[name]\nCN=vein.test\n"
+                       "[more]\nsubjectAltName=DNS:vein.test,DNS:api.vein.test,DNS:*.Dev.vein.test,IP:127.0.0.1\n")
+    key, cert = str(vein.dir / "key.pem"), str(vein.dir / "cert.pem")
+    made = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-config", config, "-keyout", key, "-out", cert],
+                          capture_output=True, timeout=30)
+    check(made.returncode == 0, f"openssl: {made.stderr.decode(errors='replace')[-300:]}")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    if version:
+        context.minimum_version = context.maximum_version = version
+    return context
+
+
+@case
+def https_self_signed(vein):
+    """https works with a self-signed certificate, whose names are reported"""
+    if not ssl.HAS_TLSv1_3:
+        raise Skipped("this Python has no TLS 1.3")
+    with Site(planted("here"), tls=secure(vein, ssl.TLSVersion.TLSv1_3)) as site:
+        row = vein.fingerprint("-u", site.url)
+        same(row["certificate_names"], NAMES, "certificate names")
+        same((row["ip"], row["protocol"], row["title"]), ("127.0.0.1", "HTTP/1.1", "Home"), "fingerprint")
+        # Without a scheme, https comes first.
+        got = vein.run("-u", f"127.0.0.1:{site.port}", *vein.plain(["here", *misses(30)]))
+        same([r["url"] for r in got.rows], {f"{site.url}/here"}, "findings")
+
+
+@known("the request for the certificate resumes the TLS session of the one before, and then libcurl reports none")
+def certificate_names_tls12(vein):
+    """certificate names are reported with TLS 1.2 as well"""
+    with Site(tls=secure(vein, ssl.TLSVersion.TLSv1_2)) as site:
+        same(vein.fingerprint("-u", site.url)["certificate_names"], NAMES, "certificate names")
+
+
+@case
+def http_proxy(vein):
+    """-p sends everything through the proxy, which resolves the name"""
+    # The proxy answers for a host that doesn't exist, so nothing can get there around it.
+    front = {"http://vein.test" + p: a for p, a in {**planted("here"), "/": reply("<title>Behind</title>")}.items()}
+    with Site(front) as proxy:
+        got = vein.run("-u", "http://vein.test", "-p", proxy.url, "-rl", 0, *vein.words(["here", *misses(30)]))
+        same([r["url"] for r in got.rows], {"http://vein.test/here"}, "findings")
+        for r in proxy.log:
+            check(r.target.startswith("http://vein.test/") and r.headers["Host"] == "vein.test", f"{r.method} {r.target}")
+
+
+@case
+def https_through_proxy(vein):
+    """https goes through the proxy in a tunnel, whose headers stay out"""
+    with tunneled(vein) as proxy:
+        flags = ["-u", "https://vein.test", "-p", proxy.url]
+        same(vein.fingerprint(*flags)["webserver"], "inner", "server")
+        got = vein.run(*flags, *vein.plain(["here", *misses(30)]))
+        same([r["url"] for r in got.rows], {"https://vein.test/here"}, "findings")
+        same({(r.method, r.target) for r in proxy.log}, {("CONNECT", "vein.test:443")}, "what the proxy saw")
+
+
+@known("CURLINFO_HEADER_SIZE counts the proxy's CONNECT headers, so finish() in live.blood cuts that much off the body")
+def body_through_tunnel(vein):
+    """the first answer in a tunnel keeps the start of its body"""
+    with tunneled(vein) as proxy:
+        same(vein.fingerprint("-u", "https://vein.test", "-p", proxy.url)["title"], "Inside", "title")
+
+
+@contextlib.contextmanager
+def tunneled(vein):
+    """An https server, and the proxy that leads to it under any name."""
+    with Site({**planted("here"), "/": reply("<title>Inside</title>", 200, "Server: inner")}, tls=secure(vein)) as site:
+        def tunnel(r):
+            return (lambda client: join(client, site.port)) if r.method == "CONNECT" else None
+        with Site({"/": None}, missing=tunnel) as proxy:
+            yield proxy
+
+
+def join(client, port):
+    """Connects a proxy's client with a local port, until either side is done."""
+    with socket.create_connection(("127.0.0.1", port)) as server:
+        client.sendall(b"HTTP/1.1 200 Connected\r\nServer: proxyware\r\n\r\n")
+        def copy(a, b):
+            with contextlib.suppress(OSError):
+                while data := a.recv(65536):
+                    b.sendall(data)
+            with contextlib.suppress(OSError):
+                b.shutdown(socket.SHUT_WR)
+        back = threading.Thread(target=copy, args=(server, client), daemon=True)
+        back.start()
+        copy(client, server)
+        back.join()
+
+
+# Stopping
+
+def interrupt(vein, how, ready, rate):
+    """Stops a scan once `ready(site, vein)` holds, resumes it, and answers the misses asked for
+    twice and all paths of the first run."""
+    real = [f"real{i}" for i in range(8)]
+    words = [w for i, name in enumerate(real) for w in [name, *misses(400)[i * 50:i * 50 + 50]]]
+    saved, found = vein.dir / "vein" / "resume", str(vein.dir / "found.jsonl")
+    with Site(planted(*real)) as site:
+        flags = ["-u", site.url, "-o", found, *vein.plain(words, "-rl", rate)]
+        first = vein.start(*flags)
+        while not ready(site, saved):
+            check(first.poll() is None and time.monotonic() < vein.deadline, "the scan ended before it could be stopped")
+            time.sleep(0.01)
+        first.send_signal(how)
+        before = vein.finish(first, code=0 if how == signal.SIGINT else -how)
+        files = list(saved.glob("*.txt"))
+        same(len(files), 1, "saved files")
+        early = {r.path for r in site.log}
+        check(len(early) < len(words), "nothing was left to resume")
+        site.log.clear()
+        after = vein.run(*flags, "-resume", files[0])
+        written = [r["path"] for r in map(json.loads, pathlib.Path(found).read_text().splitlines())]
+        for paths, what in (before.paths + after.paths, "findings of both runs"), (written, "output file"):
+            # A crash may repeat what was found since the last save.
+            same(paths if how == signal.SIGINT else set(paths), {f"/{r}" for r in real}, what)
+        again = {r.path for r in site.log if "miss" in r.path} & early
+        check(not files[0].exists(), "the saved file is still there")
+        return again, early
+
+
+@case
+def interrupt_and_resume(vein):
+    """Ctrl+C saves the progress, and -resume loses and repeats nothing"""
+    again, early = interrupt(vein, signal.SIGINT, lambda site, _: len(site.log) > 180, 150)
+    check(len(again) < len(early) / 2, f"{len(again)} of {len(early)} finished paths were requested again")
+
+
+@slow
+def crash_and_resume(vein):
+    """after a crash, -resume continues from the last save"""
+    vein.deadline += 60
+    interrupt(vein, signal.SIGKILL, lambda _, saved: list(saved.glob("*.txt")), 9)
+
+
+def main():
+    flags = [a for a in sys.argv[1:] if a.startswith("-")]
+    binary, *names = [a for a in sys.argv[1:] if not a.startswith("-")] or [""]
+    if not os.access(binary, os.X_OK) or os.path.isdir(binary) or set(flags) - {"--slow"}:
+        sys.exit("usage: python3 tests/live.py path/to/vein [--slow] [case...]")
+    chosen = [c for c in CASES + (SLOW if "--slow" in flags else []) if not names or any(n in c.__name__ for n in names)]
+    if not chosen:
+        sys.exit("no case has such a name")
+    # An exit by signal would leave the temporary directory and a running scan behind.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    failed = skipped = bugs = 0
+    began = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="vein-live-") as home:
+        vein = Vein(os.path.abspath(binary), home)
+        for run in chosen:
+            vein.fresh()
+            start, why, state = time.monotonic(), "", "ok"
+            try:
+                run(vein)
+            except Skipped as e:
+                skipped, state, why = skipped + 1, "SKIP", str(e)
+            except Exception as e:
+                why = str(e) if isinstance(e, Failed) else repr(e)
+                bug = getattr(run, "bug", "")
+                if bug:
+                    bugs, state, why = bugs + 1, "BUG", f"known: {bug} ({why})"
+                else:
+                    failed, state = failed + 1, "FAIL"
+            else:
+                if hasattr(run, "bug"):
+                    why = "a known bug that doesn't show here: if it is fixed, replace @known with @case"
+            finally:
+                vein.stop_all()
+            print(f"{state:4} {time.monotonic() - start:5.1f}s  {run.__name__}: {run.__doc__}", flush=True)
+            if why:
+                print(f"      {why}")
+            if state == "FAIL":
+                print("\n".join("      | " + line for line in vein.last.splitlines()[-25:]), flush=True)
+    print(f"{len(chosen) - failed - skipped - bugs} passed, {failed} failed, {bugs} known bugs, {skipped} skipped in {time.monotonic() - began:.1f}s")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
