@@ -78,20 +78,16 @@ priv fn work(asked: vein.cli.Options) needs {
         plan, finished: earlier.finished.clone(), scans, tagged: targets.len() > 1,
     }
     let deadline = if limit is .Some(s) { started + s * 1_000_000_000 } else { 0 }
-    let ledger = sweep(mission, targets, o.bulk_size, deadline, Ledger { progress: Progress { path, finished: earlier.finished.clone() } })
+    let ledger = sweep(mission, targets, o.bulk_size, deadline, Ledger { progress: Progress { path, finished: earlier.finished.clone() }, earlier: earlier.stopped.clone() })
     if !ledger.broken.is_empty() { fail halt(ledger.broken) }
-    let progress = ledger.progress.clone()
+    let progress = ledger.whole()
     let total = ledger.total
     if !scans { return }
-    // Unfinished targets of the earlier run that this one didn't reach are still unfinished.
-    for s in earlier.stopped {
-        if !progress.finished.contains(s.root) && !progress.stopped.any({ x => x.root == s.root }) { progress.stopped.push(s.clone()) }
-    }
     let unfinished = vein.stop.requested() || !progress.stopped.is_empty()
     if unfinished {
         progress.save()
         vein.console.info("Saved the progress. To continue, run the same command with -resume ${progress.path}")
-    } else if resumed || targets.len() > 1 {
+    } else {
         let _: Option<()> = try std.sys.Fs.remove(progress.path)
     }
     vein.console.info("Scan ${if unfinished { "stopped after" } else { "completed in" }} ${seconds((std.sys.Clock.now() - started) / 1_000_000)}. $total matches found.")

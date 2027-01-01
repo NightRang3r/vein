@@ -146,10 +146,11 @@ pub fn Engine.resume(mut e: Engine, s: Saved) {
     }
 }
 
-/// What it takes to continue this scan later.
+/// What it takes to continue this scan later, also while it is running.
 pub fn Engine.saved(e: Engine) -> Saved {
     let open: Set<u64> = Set.new()
     for p in e.open { let _ = open.insert(e.hash(p)) }
+    for p in e.unanswered() { let _ = open.insert(e.hash(p)) }
     for m in e.marks { let _ = open.insert(e.hash(m.path)) }
     let done: Vec<u64> = []
     e.done.for_each { h => if !open.contains(h) { done.push(h) } }
@@ -284,17 +285,25 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
 /// Ends the scan at the next step.
 pub fn Engine.stop(mut e: Engine, why: str) { if e.stopped.is_empty() { e.stopped = why.clone() } }
 
-/// Drops all work, noting which paths still need an answer.
-priv fn Engine.wind_down(mut e: Engine) needs { vein.http.Http } {
-    vein.http.Http.clear()
+/// Paths that were taken up but aren't dealt with yet.
+priv fn Engine.unanswered(e: Engine) -> Vec<str> {
     let left: Vec<Job> = []
     e.flight.for_each { _, j => left.push(j.clone()) }
     for h in e.watch.held { left.push(h.job.clone()) }
-    while e.redo.pop_front() is .Some(j) { left.push(j) }
-    while e.more.pop_front() is .Some(j) { left.push(j) }
+    for i in 0..e.redo.len() { if e.redo.get(i) is .Some(j) { left.push(j.to_owned()) } }
+    for i in 0..e.more.len() { if e.more.get(i) is .Some(j) { left.push(j.to_owned()) } }
     for p in e.refused { left.push(p.job.clone()) }
     e.parked.for_each { _, all => for p in all { left.push(p.job.clone()) } }
-    for j in left { if j.key.is_empty() && j.control == .None { e.open.push(j.path.clone()) } }
+    [j.path.clone() for j in left if j.key.is_empty() && j.control == .None]
+}
+
+/// Drops all work, noting which paths still need an answer.
+priv fn Engine.wind_down(mut e: Engine) needs { vein.http.Http } {
+    vein.http.Http.clear()
+    let left = e.unanswered()
+    e.open.append_cloned(left)
+    e.redo.clear()
+    e.more.clear()
     e.flight = Map.new()
     e.parked = Map.new()
     e.refused = []

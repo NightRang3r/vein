@@ -106,3 +106,16 @@ test "values per technology" {
     assert by_tech("te", ["Java=jsp", "do", "php=phtml"])? == [("java", "jsp"), ("java", "do"), ("php", "phtml")]
     for bad in ["jsp", "java=", "=x"] { assert (try by_tech("te", [bad.clone()])).is_err() }
 }
+
+test "saved progress covers running, finished and unreached targets" {
+    provide { std.sys.MemFs, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let l = Ledger { progress: Progress { path: "/r/x" }, earlier: [vein.scan.Saved { root: "a", done: [1] }, vein.scan.Saved { root: "b", done: [2] }] }
+        l.keep(vein.scan.Saved { root: "a", done: [1, 3] })
+        let first = load_progress("/r/x")?
+        assert [s.root.clone() for s in first.stopped] == ["a", "b"] && first.stopped[0].done == [1, 3]
+        l.settle("a", .None)
+        l.whole().save()
+        let second = load_progress("/r/x")?
+        assert second.finished == ["a"] && [s.root.clone() for s in second.stopped] == ["b"]
+    }
+}

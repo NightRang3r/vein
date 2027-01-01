@@ -490,3 +490,29 @@ test "endings that change length in lowercase make no backup names" {
         assert e.findings.len() == 1
     }
 }
+
+test "progress saved in the middle of a scan loses nothing" {
+    let all: Vec<str> = ["/p${i * 5}" for i in 0u64..20]
+    all.sort()
+    for steps in [1u64, 20, 50, 52, 54, 56, 90, 120] {
+        // Some paths are refused for the pace, so they are held back or wait to be asked again.
+        let site = vein.http.Site { block_from: 51, block_to: 54, block: vein.http.Response { status: 429, body: "slow" } }
+        for i in 0u64..20 { site = site.page("/p${i * 5}", 200, "x ".repeat(i + 1)) }
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            let a = engine(o)?
+            a.add(list(numbered(100)))
+            for _ in 0..steps { let _ = a.step() }
+            let s = a.saved()
+            vein.http.Http.clear()
+            // The later run starts after the block.
+            for _ in 0u64..8 { let _ = vein.http.fetch(vein.http.Request.get("http://a.com/x")) }
+            let b = engine(options()?)?
+            b.resume(s)
+            b.add(list(numbered(100)))
+            b.run()
+            assert found(b) == all
+        }
+    }
+}

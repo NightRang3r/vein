@@ -17,6 +17,11 @@ pub struct Mission {
 /// What the targets have come to so far.
 pub struct Ledger {
     pub progress: Progress
+    /// Targets an earlier run left unfinished.
+    pub earlier: Vec<vein.scan.Saved> = []
+    /// How far the targets being scanned have come, by root.
+    priv running: Map<str, vein.scan.Saved> = Map.new()
+    priv announced: bool = false
     pub total: u64 = 0
     priv taken: Set<str> = Set.new()
     /// Why the run can't go on, empty when it can.
@@ -43,6 +48,32 @@ pub fn by_host(targets: Vec<vein.target.Target>) -> Vec<Vec<vein.target.Target>>
 /// False when the target was, or is being, scanned under another name.
 priv fn Ledger.take(mut l: Ledger, m: Mission, root: str) -> bool { l.taken.insert(root.clone()) && !(m.scans && m.finished.contains(root)) }
 
+/// The progress of every target, which is what a later run needs to continue.
+pub fn Ledger.whole(l: Ledger) -> Progress {
+    let out = l.progress.clone()
+    l.running.for_each { _, s => out.stopped.push(s.clone()) }
+    // Targets this run hasn't reached are as unfinished as they were.
+    for s in l.earlier {
+        if !out.finished.contains(s.root) && !out.stopped.any({ x => x.root == s.root }) { out.stopped.push(s.clone()) }
+    }
+    out
+}
+
+/// Notes how far a running target has come.
+fn Ledger.keep(mut l: Ledger, s: vein.scan.Saved) needs { std.sys.Fs, vein.console.Console } {
+    l.running.insert(s.root.clone(), s.clone())
+    l.whole().save()
+    if l.announced { return }
+    l.announced = true
+    vein.console.info("Saving the progress to ${l.progress.path} on the way, -resume continues from it should vein crash")
+}
+
+/// Notes how a target ended.
+fn Ledger.settle(mut l: Ledger, root: str, saved: Option<vein.scan.Saved>) {
+    let _ = l.running.remove(root)
+    if saved is .Some(s) { l.progress.stopped.push(s.clone()) } else { l.progress.finished.push(root.clone()) }
+}
+
 priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) needs {
     vein.console.Console, vein.stop.Stop, vein.http.Curl, vein.http.Mem, std.sys.Fs, std.sys.Random, std.sys.Clock
 } {
@@ -55,7 +86,7 @@ priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) need
             vein.console.info("Skipping ${given.host}, ${t.root()} was already scanned")
             return
         }
-        match try scan_target(m.plan, t) {
+        match try scan_target(m.plan, t, { s => ledger.with { mut l => l.keep(s) } }) {
             .Err(e) => {
                 ledger.with { mut l => l.broken = e.why.clone() }
                 vein.stop.Stop.now(.Broken)
@@ -64,9 +95,9 @@ priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) need
                 ledger.with { mut l =>
                     l.total += result.found
                     if !m.scans || !result.reached { return }
-                    if result.saved is .Some(s) { l.progress.stopped.push(s.clone()) } else { l.progress.finished.push(t.root()) }
+                    l.settle(t.root(), result.saved)
                     // With more targets to come, what's done should survive whatever happens to this run.
-                    if m.tagged { l.progress.save() }
+                    if m.tagged { l.whole().save() }
                 }
             }
         }

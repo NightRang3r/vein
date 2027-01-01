@@ -21,12 +21,19 @@ pub struct Outcome {
     pub saved: Option<vein.scan.Saved> = .None
 }
 
-/// Runs the engine until it's done or the whole run is to stop.
-priv fn drive(mut engine: vein.scan.Engine) needs {
-    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs
+/// How often a running scan hands over its progress, so that a crash costs little.
+const KEEP_EVERY_NS: u64 = 30_000_000_000
+
+/// Runs the engine until it's done or the whole run is to stop, passing its progress to `keep` on the way.
+priv fn drive(mut engine: vein.scan.Engine, keep: vein.scan.Saved -> ()) needs {
+    vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
 } {
+    let kept = std.sys.Clock.now()
     while engine.step() {
         if vein.stop.requested() { engine.stop(vein.stop.Stop.why().text()) }
+        if std.sys.Clock.now() < kept + KEEP_EVERY_NS { continue }
+        keep(engine.saved())
+        kept = std.sys.Clock.now()
     }
 }
 
@@ -134,7 +141,7 @@ priv fn unwanted(pages: Vec<str>, t: vein.target.Target) -> Vec<vein.scan.Sample
     out
 }
 
-pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
+pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> ()) -> Outcome needs {
     vein.http.Http, vein.console.Console, vein.scan.Sink, vein.stop.Stop, std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Halt } {
     let o = plan.options.clone()
@@ -210,14 +217,14 @@ pub fn scan_target(plan: Plan, t: vein.target.Target) -> Outcome needs {
         engine.resume(s)
     }
     for s in sources { engine.add(s) }
-    drive(mut engine)
+    drive(mut engine, keep)
     if plan.ai is .Some(client) {
         for round in 2..o.ai_rounds + 1 {
             if !engine.stopped.is_empty() || engine.findings.is_empty() { break }
             let words = ask(client, t, engine.profile, engine.findings, engine.sources, o.ai_count)
             if words.is_empty() { break }
             engine.add(ai_source(words, round))
-            drive(mut engine)
+            drive(mut engine, keep)
         }
     }
     if engine.stopped.is_empty() { return Outcome { found: engine.findings.len() } }

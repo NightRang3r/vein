@@ -90,6 +90,8 @@ vein sends the methods you name to every path it tries. PUT, PATCH and DELETE, a
 
 Ctrl+C or `-mt` saves the progress and prints the file. Run the same command with `-resume <file>` to continue: finished paths are skipped, findings are read again so their links and technologies count, and `-o` is added to. The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done.
 
+The progress is also saved every 30 seconds while a scan runs, so a crash or a power cut costs little: `-resume` works the same with that file. Results from the last seconds before a crash can show up twice.
+
 When a target starts answering everything with the same odd status, vein asks for the front page and a made-up name again. If those changed too, it is a block: vein pauses for 10, 30, 60, then 120 seconds, continues at half the pace when the target recovers, and asks again for what the block swallowed. Otherwise it stops and saves the progress. Block pages never count as findings. A block that answers with the target's usual not-found status can't be told apart.
 
 The same happens when connections are dropped: after `-mhe` errors in a row (30), vein checks whether the host still answers, waits if it doesn't, and asks again for what got lost.
