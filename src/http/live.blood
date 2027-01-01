@@ -45,7 +45,7 @@ const OPT_NOPROXY: u32 = 10177
 const OPT_PATH_AS_IS: u32 = 234
 const OPT_PROXY_SSL_VERIFYPEER: u32 = 248
 const OPT_PROXY_SSL_VERIFYHOST: u32 = 249
-const OPT_SUPPRESS_CONNECT_HEADERS: u32 = 265
+const OPT_SSL_SESSIONID_CACHE: u32 = 150
 const OPT_WRITEFUNCTION: u32 = 20011
 
 const INFO_RESPONSE_CODE: u32 = 0x200002
@@ -145,7 +145,6 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
     setopt_str(h, OPT_URL, req.url)
     setopt(h, OPT_NOSIGNAL, 1)
     setopt(h, OPT_HEADER, 1)
-    setopt(h, OPT_SUPPRESS_CONNECT_HEADERS, 1)
     setopt(h, OPT_PATH_AS_IS, 1)
     setopt(h, OPT_WRITEFUNCTION, Curl.on_body().raw())
     setopt(h, OPT_WRITEDATA, sink)
@@ -177,6 +176,8 @@ priv fn begin(mut s: State, at: u64, move req: Request) needs { Curl, Mem } {
         setopt(h, OPT_CERTINFO, 1)
         // Certificates are only reported for a handshake, not for a reused connection.
         setopt(h, OPT_FRESH_CONNECT, 1)
+        // A resumed TLS 1.2 session comes without the certificate.
+        setopt(h, OPT_SSL_SESSIONID_CACHE, 0)
     }
     if req.method == "HEAD" { setopt(h, OPT_NOBODY, 1) }
     // An empty body is still a body for these: servers refuse them without a length.

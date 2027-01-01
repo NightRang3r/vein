@@ -535,6 +535,30 @@ def rate_limit(vein):
 
 
 @case
+def total_rate_limit(vein):
+    """-trl holds for two targets together"""
+    with Site() as one, Site() as two:
+        hosts = [one.url, f"http://localhost:{two.port}"]
+        vein.run("-l", vein.file("targets.txt", "\n".join(hosts)), "-trl", 30, *vein.plain(misses(50)))
+        times = sorted(r.at for r in one.log + two.log)
+        check(len(one.log) > 50 and len(two.log) > 50, "a target was not scanned")
+        rate = (len(times) - 1) / (times[-1] - times[0])
+        check(rate < 30 * 1.4, f"{rate:.0f} requests per second instead of 30")
+
+
+@case
+def blocked_from_the_start(vein):
+    """paths refused by a block that began before the scan are asked for again"""
+    asked = itertools.count()
+    def guarded(page):
+        return lambda r: reply("<title>Blocked</title>", 403) if next(asked) < 60 else page
+    there = {p: guarded(a) for p, a in {**planted("early", "late"), "/": reply("<title>Home</title>")}.items()}
+    with Site(there, missing=guarded(reply("nothing", 404))) as site:
+        got = vein.run("-u", site.url, *vein.plain(["early", *misses(400), "late"]))
+        same(got.paths, {"/early", "/late"}, "findings")
+
+
+@case
 def targets_in_parallel(vein):
     """two hosts are scanned at the same time, and keep their findings apart"""
     met = threading.Barrier(2)
@@ -633,7 +657,19 @@ def https_self_signed(vein):
         same([r["url"] for r in got.rows], {f"{site.url}/here"}, "findings")
 
 
-@known("the request for the certificate resumes the TLS session of the one before, and then libcurl reports none")
+@case
+def certificates_are_checked(vein):
+    """-vc sends nothing to a host with a self-signed certificate"""
+    with Site(planted("here"), tls=secure(vein)) as site:
+        for target in site.url, f"127.0.0.1:{site.port}":
+            process = vein.start("-u", target, "-vc", "-H", "Cookie: sid=secret", *vein.plain(["here"]))
+            out, err = process.communicate(timeout=CASE_SECONDS)
+            vein.last += "\n" + err.decode(errors="replace")
+            same(out, b"", "findings")
+        same([r.target for r in site.log], [], "requests")
+
+
+@case
 def certificate_names_tls12(vein):
     """certificate names are reported with TLS 1.2 as well"""
     with Site(tls=secure(vein, ssl.TLSVersion.TLSv1_2)) as site:
@@ -663,7 +699,7 @@ def https_through_proxy(vein):
         same({(r.method, r.target) for r in proxy.log}, {("CONNECT", "vein.test:443")}, "what the proxy saw")
 
 
-@known("CURLINFO_HEADER_SIZE counts the proxy's CONNECT headers, so finish() in live.blood cuts that much off the body")
+@case
 def body_through_tunnel(vein):
     """the first answer in a tunnel keeps the start of its body"""
     with tunneled(vein) as proxy:
