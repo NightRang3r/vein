@@ -18,7 +18,8 @@ pub struct Page {
 /// The value of `name="..."` in one tag, quoted either way or bare.
 pub fn attribute(tag: str, name: str) -> str {
     let from: u64 = 0
-    let low = tag.lower()
+    // Positions in `low` are used in `tag`, so both need the same length.
+    let low = std.text.ascii_lower_str(tag)
     while from < low.len() {
         let at = low.find_from("$name=", from) ?? low.len()
         if at >= low.len() { return "" }

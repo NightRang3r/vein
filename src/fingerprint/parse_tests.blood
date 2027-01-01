@@ -75,6 +75,18 @@ test "hosts of the same domain" {
     assert sibling_hosts(vein.target.parse("http://10.0.0.1")?, "http://9.0.0.1/").is_empty() && sibling_hosts(vein.target.parse("http://localhost:1")?, js).is_empty()
 }
 
+test "letters that change length in lowercase don't shift attributes" {
+    for n in [1u64, 2, 13] { assert attribute("<a title=${"\u{130}".repeat(n)} href=/kontakt/", "href") == "/kontakt/" }
+    assert attribute("<a title=\"\u{130}\" HREF=\"/\u{e9}\"", "href") == "/\u{e9}"
+}
+
+test "hosts that end in a dot" {
+    for host in ["example.com.", "a..", "."] {
+        let t = vein.target.parse("https://$host")?
+        assert sibling_hosts(t, "https://api.example.com/").is_empty()
+    }
+}
+
 test "entities" {
     assert decode_entities("A &#8250; B &rsaquo; C &amp;&#x41;; & &bogus; &#xZZ; &#0;") == "A \u{203a} B \u{203a} C &A; & &bogus; &#xZZ; &#0;"
 }

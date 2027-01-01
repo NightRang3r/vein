@@ -13,6 +13,8 @@ const MAX_LISTED_LEVELS: u64 = 12
 const MAX_PAGE_WORDS: u64 = 500
 /// Resources of an API that get a look below them.
 const MAX_RESOURCES: u64 = 100
+/// How often a made-up name is asked for again when it gets no proper answer.
+const MAX_TRIES: u64 = 3
 
 const QUIET_DIRS: [str; 17] = ["wp-includes", "images", "image", "img", "css", "js", "fonts", "font", "icons", "static", "assets", "media", "styles", "scripts", "node_modules", "_next", "_nuxt"]
 
@@ -55,6 +57,8 @@ struct Job {
     enter: bool = false
     /// Asked a second time after the target refused it for its pace.
     again: bool = false
+    /// Times a made-up name was asked for again.
+    tries: u64 = 0
 }
 
 /// A finding's path and shape, for spotting routes that match by prefix.
@@ -522,10 +526,18 @@ priv fn Engine.park(mut e: Engine, key: str, job: Job, r: vein.http.Response) {
 }
 
 priv fn Engine.calibrated(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    let answered = r.ok() && (r.status != 429 || e.options.rules.candidate(429, job.method))
+    // Without an answer to compare with, every soft 404 would look real.
+    if !answered && r.error != vein.http.EXCLUDED && job.tries < MAX_TRIES {
+        e.redo.push_back(Job { tries: job.tries + 1, ..job.clone() })
+        return
+    }
     let b = e.baselines.lookup(job.key) ?? Baseline { waiting: 1 }
-    if r.ok() { b.shapes.push(shape_of(r, job.path, job.name)) }
+    if answered { b.shapes.push(shape_of(r, job.path, job.name)) }
     b.waiting -= 1
     let ready = b.waiting == 0
+    // Some servers drop every request for a missing page, so what does get an answer still counts.
+    if ready && b.shapes.is_empty() { vein.console.warn("Made-up names like ${vein.console.printable(e.target.at(job.path), 200)} get no answer, so similar findings could not be checked") }
     e.baselines.insert(job.key.clone(), b)
     if !ready { return }
     let waiting = e.parked.remove(job.key) ?? []
@@ -705,7 +717,7 @@ priv fn Engine.mutate(mut e: Engine, job: Job, f: Finding) {
     let dir = parent_of(f.path)
     let name = name_of(f.path)
     if name.is_empty() { return }
-    let ext = if name.contains(".") { vein.text.tail(name, (name.rfind(".") ?? 0) + 1).lower() } else { "" }
+    let ext = if name.contains(".") { std.text.ascii_lower_str(vein.text.tail(name, (name.rfind(".") ?? 0) + 1)) } else { "" }
     let words: Vec<str> = []
     if within_list(MUTABLE, ext) && f.status == 200 {
         for tail in ["~", ".bak", ".old", ".orig", ".save", ".txt", ".zip", ".1", "_bak"] { words.push("$dir$name$tail") }

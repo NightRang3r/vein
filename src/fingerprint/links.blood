@@ -91,7 +91,7 @@ pub fn script_paths(t: vein.target.Target, body: str) -> Vec<str> {
 priv fn registered(host: str) -> str {
     let labels = host.split(".")
     let n = labels.len()
-    if n < 2 || host.contains(":") || !std.text.is_ascii_alpha(labels[n - 1].byte(0)) { return "" }
+    if n < 2 || host.contains(":") || labels[n - 1].is_empty() || !std.text.is_ascii_alpha(labels[n - 1].byte(0)) { return "" }
     let keep: u64 = if n > 2 && labels[n - 1].len() == 2 && labels[n - 2].len() <= 3 { 3 } else { 2 }
     std.text.join([labels[i].clone() for i in n - keep..n], ".")
 }

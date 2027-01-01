@@ -97,6 +97,9 @@ pub struct Baseline {
     pub waiting: u64 = 0
 }
 
+/// Lengths are what the target announces, so sums of them have to stay below the largest number.
+const MAX_GAP: u64 = 1_152_921_504_606_846_976
+
 priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
 
 priv fn same_redirect(c: Shape, a: Shape) -> bool {
@@ -124,6 +127,6 @@ pub fn Baseline.covers(b: Baseline, c: Shape) -> bool {
     if c.status != x.status || c.status != y.status || c.content_type != x.content_type || alike(x, y) { return false }
     // The page changes on its own: accept what stays within that variation.
     let spread = gap(x.words, y.words) * 2 + x.words / 50 + 1
-    let stretch = gap(x.length, y.length) * 2 + x.length / 50
+    let stretch = std.num.min(gap(x.length, y.length), MAX_GAP) * 2 + x.length / 50
     gap(c.words, x.words) <= spread && gap(c.length, x.length) <= stretch
 }

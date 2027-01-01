@@ -451,3 +451,42 @@ test "a path refused for the pace is asked for again" {
         assert found(e) == ["/admin"]
     }
 }
+
+test "made-up names that fail once are asked for again" {
+    // Two control requests and 50 words go first, so the next two are made-up names.
+    let site = vein.http.Site { fallback: html(200, "soft not found"), block_from: 53, block_to: 54, block: vein.http.Response { error: "Timeout was reached" } }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(numbered(50)))
+        e.run()
+        assert e.stopped == "" && e.findings.is_empty()
+    }
+}
+
+test "findings count where missing pages never get an answer" {
+    let site = vein.http.Site { fallback: vein.http.Response { error: "Empty reply" } }.page("/p7", 200, "real")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(numbered(20)))
+        e.run()
+        assert found(e) == ["/p7"]
+        assert vein.http.Http.stats().requests < 40
+    }
+}
+
+test "absurd lengths don't break the comparison" {
+    let s = Shape { status: 200, words: 5, lines: 1, raw_length: 0, length: 0, name: 3, raw_location: "", location: "", content_type: "" }
+    let most: u64 = 9_223_372_036_854_775_807
+    let b = Baseline { shapes: [Shape { length: most, raw_length: most, words: 9, ..s.clone() }, s.clone()] }
+    assert !b.covers(Shape { length: 77, raw_length: 77, words: 400, ..s.clone() })
+}
+
+test "endings that change length in lowercase make no backup names" {
+    let site = vein.http.Site {}.page("/a.\u{130}N\u{130}", 200, "x=1")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["a.\u{130}N\u{130}"]))
+        e.run()
+        assert e.findings.len() == 1
+    }
+}
