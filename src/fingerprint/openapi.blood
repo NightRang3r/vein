@@ -1,4 +1,4 @@
-/// Reading API descriptions (OpenAPI and Swagger, as JSON) for the paths they list.
+/// Reading API descriptions (OpenAPI and Swagger, as JSON or YAML) for the paths they list.
 namespace vein.fingerprint
 
 const MAX_DESCRIBED: u64 = 500
@@ -22,13 +22,8 @@ priv fn first_server(root: std.json.Cursor) -> str fails { std.json.Bad } { root
 
 /// Where the paths hang: Swagger's `basePath`, or the path of OpenAPI's first server. `page` is the
 /// description's own path, which relative servers count from.
-priv fn api_base(t: vein.target.Target, page: str, root: std.json.Cursor) -> str {
-    let named: Option<str> = try root.str_or("basePath", "")
-    let base = named ?? ""
-    if base.is_empty() {
-        let url: Option<str> = try first_server(root)
-        base = url ?? ""
-    }
+priv fn api_base(t: vein.target.Target, page: str, named: str, server: str) -> str {
+    let base = if named.is_empty() { server.clone() } else { named.clone() }
     // A description often names the public host, whatever host serves it here.
     if base.contains("://") {
         let rest = vein.text.after(base, "://")
@@ -39,12 +34,100 @@ priv fn api_base(t: vein.target.Target, page: str, root: std.json.Cursor) -> str
     if path.ends_with("/") { vein.text.slice(path, 0, path.len() - 1) } else { path }
 }
 
+/// Whether a reply is worth reading as a description. Other text only when it is named like YAML.
+pub fn may_describe(path: str, content_type: str) -> bool {
+    let name = std.text.ascii_lower_str(vein.text.before(path, "?"))
+    ["json", "yaml", "openapi"].any({ kind => content_type.contains(kind) }) || name.ends_with(".yaml") || name.ends_with(".yml")
+}
+
+/// A plain or quoted YAML value, without quotes and comment.
+priv fn scalar(text: str) -> str {
+    let s = text.trim()
+    for q in ["\"", "'"] { if s.starts_with(q) { return vein.text.before(vein.text.tail(s, 1), q) } }
+    vein.text.before(s, " #").trim()
+}
+
+/// A line of a YAML mapping as its key and the rest. `? key` is how long keys are written.
+priv fn entry(line: str) -> Option<(str, str)> {
+    if line.starts_with("? ") { return .Some((scalar(vein.text.tail(line, 2)), "")) }
+    for q in ["\"", "'"] {
+        if !line.starts_with(q) { continue }
+        let end = line.find_from(q, 1) ?? line.len()
+        if end == line.len() { return .None }
+        let rest = vein.text.tail(line, end + 1).trim()
+        return if rest.starts_with(":") { .Some((vein.text.slice(line, 1, end), vein.text.tail(rest, 1))) } else { .None }
+    }
+    let at = line.find(": ") ?? line.len()
+    if at < line.len() { return .Some((vein.text.slice(line, 0, at), vein.text.tail(line, at + 2))) }
+    if line.ends_with(":") { .Some((vein.text.slice(line, 0, line.len() - 1), "")) } else { .None }
+}
+
+/// The paths of a YAML description. Only the lines that matter are looked at, by their indentation:
+/// a whole parser refuses a file that was cut at the read limit, and has to bound aliases and depth
+/// that never matter here.
+priv fn yaml_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
+    let keys: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let described = false
+    let named = ""
+    let server = ""
+    let section = ""
+    // Where the keys below the section start, 0 before the first. Servers also have a dash.
+    let column: u64 = 0
+    let dash: u64 = 0
+    let servers: u64 = 0
+    let from: u64 = 0
+    while from < body.len() && keys.len() < MAX_DESCRIBED {
+        let end = body.find_from("\n", from) ?? body.len()
+        let at = body.skip_bytes(from, { b => b == ' ' })
+        let indent = at - from
+        let line = vein.text.slice(body, at, end).trim()
+        from = end + 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        let item = line.starts_with("- ")
+        if indent == 0 && !item {
+            let .Some((key, value)) = entry(line) else { continue }
+            // Generators that sort the keys put `swagger` last, where a cut file doesn't have it.
+            if key == "openapi" || key == "swagger" || key == "info" { described = true }
+            if key == "basePath" { named = scalar(value) }
+            section = key
+            column = 0
+        } else if section == "paths" {
+            if column == 0 { column = indent }
+            if indent != column { continue }
+            if entry(line) is .Some((key, _)) && key.starts_with("/") && key.len() <= 512 && seen.insert(key.clone()) { keys.push(key) }
+        } else if section == "servers" {
+            if item && (servers == 0 || indent == dash) {
+                servers += 1
+                dash = indent
+                let rest = vein.text.tail(line, 1).trim()
+                column = indent + line.len() - rest.len()
+                line = rest
+                indent = column
+            }
+            if servers != 1 || indent != column || !server.is_empty() { continue }
+            if entry(line) is .Some((key, value)) && key == "url" { server = scalar(value) }
+        }
+    }
+    let out: Vec<str> = []
+    if !described { return out }
+    let base = api_base(t, page, named, server)
+    for key in keys {
+        if t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out, p) }
+    }
+    out
+}
+
 /// The described paths, or nothing when the text isn't a description.
-pub fn described_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
+pub fn described_paths(t: vein.target.Target, page: str, text: str) -> Vec<str> {
+    let body = if text.starts_with("\u{feff}") { vein.text.tail(text, 3) } else { text.clone() }
+    if !body.trim_start_view().starts_with("{") { return yaml_paths(t, page, body) }
     let out: Vec<str> = []
     if !body.contains("\"openapi\"") && !body.contains("\"swagger\"") { return out }
     let root = std.json.Cursor.new(std.bytes.of_str(body))
-    let base = api_base(t, page, root)
+    let named: Option<str> = try root.str_or("basePath", "")
+    let server: Option<str> = try first_server(root)
+    let base = api_base(t, page, named ?? "", server ?? "")
     let listed: Option<std.json.Cursor> = try root.field("paths")
     let .Some(paths) = listed else { return out }
     while out.len() < MAX_DESCRIBED {

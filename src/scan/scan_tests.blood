@@ -582,3 +582,16 @@ test "source maps and links don't use up each other's limit" {
         }
     }
 }
+
+test "endpoints of a yaml description are tried, whatever type it has" {
+    let yaml = "openapi: 3.0.3\nservers:\n  - url: /api\npaths:\n  /pets/{id}:\n    get: {}\n"
+    for (name, kind, read) in [("openapi.yaml", "application/yaml", true), ("openapi.yml", "text/plain", true), ("swagger.yaml", "application/octet-stream", true), ("docs", "text/yaml", true), ("notes.txt", "text/plain", false)] {
+        let site = vein.http.Site {}.with("/$name", typed(kind, yaml)).with("/api/pets/1", json(401, "who are you"))
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let e = engine(options()?)?
+            e.add(list([name.clone()]))
+            e.run()
+            assert e.findings.any({ f => f.path == "/api/pets/1" && f.source == "openapi" }) == read
+        }
+    }
+}

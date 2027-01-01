@@ -28,6 +28,7 @@ README.md README.txt README CHANGELOG.md CHANGELOG.txt CHANGELOG LICENSE LICENSE
 config.json config.yml config.yaml config.xml config.ini config.toml config.js config.txt config.bak configuration.json settings.json settings.xml settings.yml settings.ini app.config app.json appsettings.json application.yml application.yaml application.properties parameters.yml database.yml database.json db.json db.ini credentials credentials.json credentials.txt credentials.csv secrets.json secrets.yml secrets.yaml secret.txt passwords.txt password.txt passwd users.json users.csv users.txt users.xml users.sql keys.json key.pem private.pem private.key server.key server.pem cert.pem ssl.key keystore.jks service-account.json serviceAccountKey.json firebase.json terraform.tfstate terraform.tfvars ansible.cfg hosts inventory
 error.log error_log errors.log access.log access_log debug.log app.log application.log server.log npm-debug.log yarn-error.log logs/error.log logs/access.log logs/debug.log logs/app.log log/development.log log/production.log
 server-status server-info nginx_status nginx-status status/ metrics phpinfo.php info.php swagger.json openapi.json api-docs graphql actuator debug/pprof/ trace.axd elmah.axd
+openapi.yaml openapi.yml swagger.yaml swagger.yml
 "#
 
 pub const BACKUPS: str = r#"
@@ -43,6 +44,7 @@ api/v1/users api/v1/user api/v1/me api/v1/login api/v1/auth api/v1/auth/login ap
 v1/users v1/user v1/login v1/auth v1/token v1/health v1/status v1/docs v1/swagger.json v1/api-docs v1/graphql v2/users v2/api-docs v2/swagger.json v3/api-docs v3/api-docs.yaml v3/api-docs/swagger-config
 rest rest/v1 rest/api rest/api/latest services rpc jsonrpc xmlrpc trpc grpc twirp odata odata/$metadata wsdl service?wsdl services?wsdl soap
 swagger swagger/ swagger-ui swagger-ui/ swagger-ui.html swagger-ui/index.html swagger/index.html swagger/ui/index swagger/v1/swagger.json swagger/v2/swagger.json swagger.json swagger.yaml swagger.yml swagger-resources swagger-resources/configuration/ui openapi openapi.json openapi.yaml openapi.yml api-docs api-docs/ api-docs.json api-docs/swagger.json docs docs/ docs.json docs/api redoc rapidoc scalar postman.json postman_collection.json collection.json insomnia.json asyncapi.json asyncapi.yaml
+api/openapi.yml api/swagger.yml api/v1/openapi.yaml api/v1/swagger.yaml v1/openapi.yaml v1/swagger.yaml swagger/v1/swagger.yaml docs/openapi.json docs/openapi.yaml docs/swagger.json docs/swagger.yaml api-docs.yaml api-docs/swagger.yaml api.yaml api.yml
 health healthz health/live health/ready livez readyz metrics version info status
 "#
 

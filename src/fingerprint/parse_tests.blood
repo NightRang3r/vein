@@ -156,3 +156,32 @@ test "api descriptions list their paths" {
     assert described_paths(t, "/x/openapi.json", "{\"openapi\":\"3.1\",\"servers\":[{\"url\":\"https://prod.a.com/base\"}],\"paths\":{\"/x\":{}}}") == ["/base/x"]
     assert described_paths(t, "/a.json", "{\"paths\":{\"/x\":{}}}").is_empty() && described_paths(t, "/a.json", "{\"openapi\":1,\"paths\":[1").is_empty()
 }
+
+test "api descriptions in yaml list their paths" {
+    let t = vein.target.parse("https://a.com")?
+    let three = "---\n# ours\nopenapi: 3.0.3\ninfo:\n  title: x\n  description: |\n    paths:\n      /not/this:\nservers:\n  - description: main\n    url: 'https://prod.a.com/api/v3/' # public\n  - url: /other\npaths:\n  # all pets\n  /pet:\n    post:\n      description: |\n        /nor/this:\n  '/pet/{petId}/image': {}\n  \"/pet/{a}-{b}\" :\n    get: {}\n  ? /long\n  : get: {}\n  x-note: /nor/this\ncomponents:\n  /nor/this:\n"
+    let all = ["/api/v3/pet", "/api/v3/pet/1/image", "/api/v3/pet/1-1", "/api/v3/long"]
+    assert described_paths(t, "/docs/openapi.yaml", three) == all
+    assert described_paths(t, "/docs/openapi.yaml", "\u{feff}${three.replace("\n", "\r\n")}") == all
+    assert described_paths(t, "/docs/openapi.yaml", vein.text.before(three, "{petId}")) == ["/api/v3/pet"]
+    assert described_paths(t, "/swagger.yml", "basePath: /v2\ninfo: {}\npaths:\n    /x:\n        get:\n    /y:\nswagger: \"2.0\"\n") == ["/v2/x", "/v2/y"]
+    assert described_paths(t, "/x/openapi.yaml", "openapi: 3.1.0\nservers:\n- url: v1\n  variables:\n    a:\n      enum:\n      - b\n- url: /v2\npaths:\n  /x: {}\n") == ["/x/v1/x"]
+    assert described_paths(t, "/openapi.yaml", " {\"openapi\":\"3.0\",\"paths\":{\"/x\":{}}}") == ["/x"]
+}
+
+test "hostile yaml stays cheap and harmless" {
+    let t = vein.target.parse("https://a.com")?
+    for text in ["", "paths:\n  /x:\n", "openapi: 3\npaths:", "openapi: 3\npaths:\n  \"/x", "openapi: 3\npaths:\n  ? ", "openapi: 3\nservers:\n  - \n  -\n- \npaths:\n  : \n  '':\n  //b.com/x:\n  /\u{e9}|:\n", "openapi: 3\npaths:\n/x:\n", "\u{e9}: \u{130}\n \u{e9}"] { assert described_paths(t, "/a.yaml", text).is_empty() || text.contains("//b.com") }
+    assert !described_paths(t, "/a.yaml", "openapi: 3\npaths:\n  //b.com/x:\n  https://b.com/y:\n").any({ p => p.contains("://") })
+    let bomb = "openapi: 3\na: &a [x,x]\nb: &b [*a,*a]\npaths: &p\n  /x: *b\n  <<: *p\n"
+    assert described_paths(t, "/a.yaml", "$bomb${" ".repeat(300_000)}${"[".repeat(300_000)}") == ["/x"]
+    let deep = std.text.join(["${" ".repeat(i)}a:" for i in 1u64..1000], "\n")
+    assert described_paths(t, "/a.yaml", "openapi: 3\npaths:\n$deep\n").is_empty()
+    let many = std.text.join(["  /p$i:" for i in 0u64..3000], "\n")
+    assert described_paths(t, "/a.yaml", "openapi: 3\npaths:\n$many").len() == MAX_DESCRIBED
+}
+
+test "only replies that could be descriptions are read as one" {
+    for (path, kind) in [("/a", "application/json"), ("/a", "application/x-yaml"), ("/v3/api-docs", "application/vnd.oai.openapi"), ("/a.YAML?x=1", "text/plain"), ("/a.yml", "application/octet-stream")] { assert may_describe(path, kind) }
+    assert !may_describe("/a.txt", "text/plain") && !may_describe("/a?b=.yaml", "application/octet-stream")
+}

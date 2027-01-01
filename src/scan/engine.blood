@@ -721,7 +721,7 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
         if f.content_type.contains("html") || f.content_type.contains("javascript") {
             for p in vein.fingerprint.script_paths(e.target, page.body) { paths.push(p.clone()) }
         }
-        if f.content_type.contains("json") {
+        if vein.fingerprint.may_describe(job.path, f.content_type) {
             for p in vein.fingerprint.described_paths(e.target, job.path, page.body) {
                 if !e.seen.contains(e.fold(p)) { described.push(p.clone()) }
             }

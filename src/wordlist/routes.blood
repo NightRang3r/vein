@@ -68,5 +68,5 @@ priv fn restarts(word: str, versioned: bool) -> bool {
 priv fn is_route(word: str) -> bool {
     if word.is_empty() || word.starts_with(".") || word.contains("/.") || word.contains("%") || word.contains("~") || word.contains("?") { return false }
     let name = vein.text.tail(word, (word.rfind("/") ?? 0))
-    !name.contains(".") || name.ends_with(".json") || name.ends_with(".yaml") || is_version(name.replace("/", ""))
+    !name.contains(".") || name.ends_with(".json") || name.ends_with(".yaml") || name.ends_with(".yml") || is_version(name.replace("/", ""))
 }
