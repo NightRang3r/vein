@@ -88,6 +88,29 @@ test "robots and sitemap" {
     let t = vein.target.parse("https://a.com")?
     assert robots_paths(t, "User-agent: *\nDisallow: /admin/ # x\nDisallow: /search*q\nDisallow: /tmp/*.php$\nDisallow: /\n") == ["/admin/", "/tmp/"]
     assert sitemap_paths(t, "<url><loc>https://a.com/x</loc></url><loc>https://b.com/y</loc>") == ["/x"]
+    assert sitemap_paths(t, "<loc><![CDATA[ https://a.com/x?a=1&amp;b ]]></loc><loc>/\u{e9}</loc><loc>https://a.com/cut") == ["/x", "/\u{e9}"]
+    assert robots_sitemaps(t, "sitemap : https://a.com/one.xml\r\nSitemap: https://b.com/two.xml\nSITEMAP:/three.xml?page=2#x\nSitemap:\nSitemap") == ["/one.xml", "/three.xml?page=2"]
+    assert robots_sitemaps(t, std.text.join(["Sitemap: /s$i.xml" for i in 0u64..50], "\n")).len() == MAX_SITEMAPS
+    assert sitemap_files(t, "<sitemapindex><loc>https://a.com/s.xml?from=1&amp;to=9</loc><loc>https://b.com/t.xml</loc><loc>javascript:x</loc>") == ["/s.xml?from=1&to=9"]
+}
+
+test "sitemaps full of openings that never close take no time" {
+    let t = vein.target.parse("https://a.com")?
+    let open = "<loc>".repeat(200_000)
+    assert sitemap_paths(t, open).is_empty() && sitemap_files(t, open).is_empty() && sitemap_paths(t, "$open</loc>").is_empty()
+    assert sitemap_paths(t, "<loc></loc><loc>/after</loc>") == ["/after"]
+    assert sitemap_paths(t, "<loc>/same</loc>".repeat(50_000)) == ["/same"]
+}
+
+test "packed sitemaps" {
+    let t = vein.target.parse("https://a.com")?
+    let packed = std.text.from_hex("1f8b08000000000000ffb3292dca294e2db1b301d2763639f9c97619252505c556fafa897ac9f9b9fa0589c9d9a92936fa20191b7db0227da81600b66b75293b000000")?
+    assert sitemap_paths(t, sitemap_text(vein.http.Response { raw: packed.clone() })) == ["/packed"]
+    for end in 0..packed.len() { let _ = sitemap_text(vein.http.Response { raw: packed.slice(0, end) }) }
+    // A megabyte of spaces is where this one stops, out of twenty.
+    let bomb = std.compress.gzip.compress(std.bytes.of_str("<loc>/first</loc>${" ".repeat(20_000_000)}"))
+    let text = sitemap_text(vein.http.Response { raw: bomb })
+    assert text.len() <= MAX_UNPACKED && sitemap_paths(t, text) == ["/first"]
 }
 
 test "hosts of the same domain" {

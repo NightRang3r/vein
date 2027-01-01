@@ -148,17 +148,70 @@ pub fn robots_paths(t: vein.target.Target, body: str) -> Vec<str> {
     out
 }
 
+const MAX_SITEMAP_PATHS: u64 = 500
+/// Sitemap files read beside /sitemap.xml.
+const MAX_SITEMAPS: u64 = 10
+/// What a packed sitemap may unpack to. The rest is left out.
+const MAX_UNPACKED: u64 = 1_048_576
+
+/// The next address in a sitemap, moving `from` past it.
+priv fn next_loc(body: str, mut from: u64) -> Option<str> {
+    let .Some(loc) = vein.text.between(body, "<loc>", "</loc>", from) else { return .None }
+    from = (body.find_from("<loc>", from) ?? from) + 5 + loc.len()
+    .Some(decode_entities(loc.replace("<![CDATA[", "").replace("]]>", "").trim()))
+}
+
 pub fn sitemap_paths(t: vein.target.Target, body: str) -> Vec<str> {
     let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
     let from: u64 = 0
-    while out.len() < 500 {
-        let at = body.find_from("<loc>", from) ?? body.len()
-        if at >= body.len() { break }
-        let loc = vein.text.between(body, "<loc>", "</loc>", at) ?? ""
-        if t.resolve("/", decode_entities(loc.trim())) is .Some(path) && path != "/" { vein.text.push_unique(mut out, path) }
-        from = at + 5
+    while out.len() < MAX_SITEMAP_PATHS {
+        let .Some(loc) = next_loc(body, mut from) else { break }
+        if t.resolve("/", loc) is .Some(path) && path != "/" && seen.insert(path.clone()) { out.push(path) }
     }
     out
+}
+
+/// The path of a sitemap file. Shops number theirs in the query, so that stays.
+priv fn sitemap_file(t: vein.target.Target, link: str) -> Option<str> {
+    let .Some(path) = t.resolve("/", link) else { return .None }
+    let query = vein.text.after(vein.text.before(link.trim(), "#"), "?")
+    .Some(if query.is_empty() || query.len() > 512 || !vein.target.is_path(query) { path } else { "$path?$query" })
+}
+
+pub fn is_sitemap_index(body: str) -> bool { body.contains("<sitemapindex") }
+
+/// The sitemaps on this origin that a sitemap index lists.
+pub fn sitemap_files(t: vein.target.Target, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while out.len() < MAX_SITEMAPS {
+        let .Some(loc) = next_loc(body, mut from) else { break }
+        if sitemap_file(t, loc) is .Some(path) { vein.text.push_unique(mut out, path) }
+    }
+    out
+}
+
+/// The sitemaps on this origin that a robots.txt names.
+pub fn robots_sitemaps(t: vein.target.Target, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in body.lines() {
+        if vein.text.before(line, ":").trim().lower() != "sitemap" || out.len() >= MAX_SITEMAPS { continue }
+        if sitemap_file(t, vein.text.after(line, ":")) is .Some(path) { vein.text.push_unique(mut out, path) }
+    }
+    out
+}
+
+/// A sitemap's text. Files named `.xml.gz` arrive packed, and a cut or broken one still yields its
+/// start.
+priv fn sitemap_text(r: vein.http.Response) -> str {
+    if r.raw.len() < 2 || r.raw[0] != 0x1F || r.raw[1] != 0x8B { return r.body.clone() }
+    let out: Vec<u8> = []
+    let unpacker = std.compress.gzip.Decoder.new()
+    let pushed = try unpacker.push_bounded(r.raw, MAX_UNPACKED, mut out)
+    // The decoder holds back the last bytes until it's told that nothing follows.
+    if pushed.is_ok() && out.len() < MAX_UNPACKED { let _ = unpacker.finish_bounded(MAX_UNPACKED - out.len(), mut out) ?? 0 }
+    std.text.from_utf8_lossy(out)
 }
 
 /// Whether a page is the server's own index of a directory.

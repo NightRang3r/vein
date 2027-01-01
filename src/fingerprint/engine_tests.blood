@@ -97,3 +97,43 @@ test "another page adds its technologies, and its paths when it is on the target
         }
     }
 }
+
+priv fn xml(body: str) -> vein.http.Response {
+    vein.http.Response { status: 200, body: body.clone(), headers: [vein.http.Header { name: "content-type", value: "application/xml" }] }
+}
+
+test "sitemaps are found through robots.txt and read one level deep" {
+    let posts = std.text.join(["<loc>https://a.test/post/$i</loc>" for i in 0u64..600], "")
+    let site = vein.http.Site { fallback: html(404, "x", "gone") }
+        .with("/", html(200, "x", "hi"))
+        .with("/robots.txt", js("Sitemap: https://a.test/extra.xml\nSitemap: https://b.test/other.xml\nSitemap: https://a.test/sitemap.xml\n"))
+        .with("/extra.xml", xml("<urlset><loc>https://a.test/extra/page</loc></urlset>"))
+        .with("/sitemap.xml", xml("<sitemapindex><loc>https://a.test/posts.xml?from=1&amp;to=9</loc><loc>https://a.test/pages.xml</loc><loc>https://a.test/deeper.xml</loc><loc>https://b.test/away.xml</loc></sitemapindex>"))
+        .with("/posts.xml?from=1&to=9", xml("<urlset>$posts</urlset>"))
+        .with("/pages.xml", xml("<urlset><loc>https://a.test/hidden-page</loc></urlset>"))
+        .with("/deeper.xml", xml("<sitemapindex><loc>https://a.test/deepest.xml</loc></sitemapindex>"))
+        .with("/deepest.xml", xml("<urlset><loc>https://a.test/too-deep</loc></urlset>"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let b = Board.new(parse_signatures(BUILTIN)?)
+        let p = run(vein.target.parse("https://a.test")?, mut b, 2)
+        assert p.paths.contains("/extra/page") && p.paths.contains("/post/0") && p.paths.contains("/hidden-page")
+        assert !p.paths.contains("/too-deep") && !p.paths.contains("/deepest.xml")
+        assert p.paths.len() == MAX_SITEMAP_PATHS
+    }
+}
+
+test "sitemaps cost a few requests at most" {
+    let many = std.text.join(["<loc>https://a.test/s$i.xml</loc>" for i in 0u64..400], "")
+    let robots = "Sitemap: /r1.xml\nSitemap: /r2.xml\n"
+    let site = vein.http.Site { fallback: html(404, "x", "gone") }.with("/", html(200, "x", "hi")).with("/robots.txt", js(robots)).with("/r1.xml", xml("<sitemapindex>$many</sitemapindex>"))
+        .with("/sitemap.xml", vein.http.Response { status: 302, headers: [vein.http.Header { name: "location", value: "/wp-sitemap.xml" }] })
+        .with("/wp-sitemap.xml", xml("<sitemapindex><loc>https://a.test/wp-posts.xml</loc></sitemapindex>"))
+        .with("/wp-posts.xml", xml("<urlset><loc>https://a.test/hello-world</loc></urlset>"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+        let out = Profile {}
+        let b = Board.new([])
+        read_well_known(vein.target.parse("https://a.test")?, mut out, mut b)
+        assert out.paths == ["/hello-world"]
+        assert vein.http.Http.stats().requests == 3 + MAX_SITEMAPS
+    }
+}

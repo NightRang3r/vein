@@ -153,14 +153,56 @@ priv fn read_probes(t: vein.target.Target, mut b: Board, missing: str) needs { v
     }
 }
 
+/// Takes paths from /sitemap.xml, the sitemaps robots.txt names, and those that an index among them
+/// lists. An index inside an index is not followed.
+priv fn read_sitemaps(t: vein.target.Target, first: vein.http.Response, listed: Vec<str>, mut out: Profile) needs { vein.http.Http } {
+    let named: Vec<str> = []
+    // WordPress sends /sitemap.xml to where its index really is.
+    if first.status >= 300 && first.status < 400 && sitemap_file(t, first.header("location")) is .Some(p) { named.push(p) }
+    for p in listed { if named.len() < MAX_SITEMAPS { vein.text.push_unique(mut named, p) } }
+    named = named.filter { p => p != "/sitemap.xml" }
+    let replies: Vec<vein.http.Response> = [first.clone()]
+    replies.append_cloned(vein.http.fetch_all([vein.http.Request { url: t.at(p), want_raw: true } for p in named]))
+    let found: Vec<Vec<str>> = []
+    let children: Vec<str> = []
+    for r in replies {
+        if r.status != 200 { continue }
+        let text = sitemap_text(r)
+        if !is_sitemap_index(text) {
+            found.push(sitemap_paths(t, text))
+            continue
+        }
+        for p in sitemap_files(t, text) {
+            if p != "/sitemap.xml" && !named.contains(p) && named.len() + children.len() < MAX_SITEMAPS { vein.text.push_unique(mut children, p) }
+        }
+    }
+    for r in vein.http.fetch_all([vein.http.Request { url: t.at(p), want_raw: true } for p in children]) {
+        let text = sitemap_text(r)
+        if r.status == 200 && !is_sitemap_index(text) { found.push(sitemap_paths(t, text)) }
+    }
+    // In turns, so a long list of posts leaves room for the pages and categories.
+    let seen: Set<str> = Set.new()
+    let paths: Vec<str> = []
+    for i in 0..MAX_SITEMAP_PATHS {
+        for f in found {
+            if i < f.len() && paths.len() < MAX_SITEMAP_PATHS && seen.insert(f[i].clone()) { paths.push(f[i].clone()) }
+        }
+    }
+    absorb(mut out.paths, paths)
+}
+
 priv fn read_well_known(t: vein.target.Target, mut out: Profile, mut b: Board) needs { vein.http.Http } {
     let got = vein.http.fetch_all([
         vein.http.Request.get(t.at("/robots.txt")),
         vein.http.Request.get(t.at("/sitemap.xml")),
         vein.http.Request { url: t.root(), method: "OPTIONS" },
     ])
-    if got[0].status == 200 && got[0].content_type() != "text/html" { absorb(mut out.paths, robots_paths(t, got[0].body)) }
-    if got[1].status == 200 { absorb(mut out.paths, sitemap_paths(t, got[1].body)) }
+    let listed: Vec<str> = []
+    if got[0].status == 200 && got[0].content_type() != "text/html" {
+        absorb(mut out.paths, robots_paths(t, got[0].body))
+        listed = robots_sitemaps(t, got[0].body)
+    }
+    read_sitemaps(t, got[1], listed, mut out)
     if got[2].ok() {
         b.observe_error(Page { path: "", headers: got[2].headers.clone() })
         for m in got[2].header("allow").split(",") { vein.text.push_unique(mut out.methods, m.trim().upper()) }
