@@ -5,7 +5,10 @@ blood pkg fetch
 blood check && blood test
 blood build -o bin/vein
 python3 tests/docs.py bin/vein    # options.md matches -h, and links work
+python3 tests/live.py bin/vein    # the built program against real servers
 ```
+
+`tests/live.py` starts its servers on 127.0.0.1, needs no internet, and takes under a minute. It wants Python 3.9 or newer, and `openssl` for the https cases. Name cases to run only those, and add `--slow` for the crash test.
 
 Each folder under `src/` is one feature with its types, logic, data and tests.
 
@@ -31,4 +34,4 @@ Pages come from strangers. A trap ends the run for every target, so check before
 
 ## Releasing
 
-Set the version in `package.blood` and `src/cli/banner.blood`, push to `main`, and wait for the checks. A tag like `v0.1.1` then builds the archives and publishes the release.
+Set the version in `package.blood` and `src/cli/banner.blood`, push to `main`, and wait for the checks. A tag like `v0.2.0` then builds the archives and publishes the release.
