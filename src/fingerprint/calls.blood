@@ -84,6 +84,65 @@ priv fn joined(body: str, from: u64) -> str {
     out
 }
 
+/// Where the values of a choice like `e.id ? "PUT" : "POST"` at `from` start, and what it depends
+/// on. For anything else that is `from` itself.
+priv fn branches(body: str, from: u64) -> (str, Vec<u64>) {
+    let first = value_stop(body, from, '?')
+    if first >= body.len() || body.byte(first) != '?' { return ("", [from]) }
+    let second = value_stop(body, first + 1, ':')
+    if second >= body.len() || body.byte(second) != ':' { return ("", [from]) }
+    (vein.text.slice(body, from, first).trim(), [first + 1, second + 1])
+}
+
+/// Where `wanted` or the end of a value comes first, outside of brackets and strings.
+priv fn value_stop(body: str, from: u64, wanted: u8) -> u64 {
+    let to = std.num.min(body.len(), from + 300)
+    let depth: u64 = 0
+    let i = from
+    while i < to {
+        let b = body.byte(i)
+        if is_quote(b) {
+            i = quote_end(body, i, to)
+        } else if b == '(' || b == '[' || b == '{' {
+            depth += 1
+        } else if b == ')' || b == ']' || b == '}' {
+            if depth == 0 { return i }
+            depth -= 1
+        } else if depth == 0 && b == '?' && i + 1 < to && (body.byte(i + 1) == '.' || body.byte(i + 1) == '?') {
+            i += 1
+        } else if depth == 0 && (b == wanted || b == ',' || b == ';') {
+            return i
+        }
+        i += 1
+    }
+    body.len()
+}
+
+/// What the values of a choice, or the only value, give.
+priv struct Choice { on: str = "", values: Vec<str> = [] }
+
+priv fn addresses(body: str, from: u64) -> Choice {
+    let (on, starts) = branches(body, from)
+    Choice { on, values: [joined(body, i) for i in starts] }
+}
+
+priv fn methods(body: str, from: u64) -> Choice {
+    let (on, starts) = branches(body, from)
+    Choice { on, values: [quoted_method(body, i) for i in starts] }
+}
+
+fn Choice.says_nothing(c: Choice) -> bool { !c.values.any({ v => !v.is_empty() }) }
+
+/// Addresses with their methods. Two choices that depend on the same go together.
+priv fn paired(address: Choice, method: Choice) -> Vec<(str, str)> {
+    let together = address.values.len() == 2 && method.values.len() == 2 && address.on == method.on
+    let out: Vec<(str, str)> = []
+    for a in 0..address.values.len() {
+        for m in 0..method.values.len() { if !together || a == m { out.push((address.values[a].clone(), method.values[m].clone())) } }
+    }
+    out
+}
+
 /// A quoted method at `from`.
 priv fn quoted_method(body: str, from: u64) -> str {
     let i = skip_space(body, from)
@@ -92,17 +151,18 @@ priv fn quoted_method(body: str, from: u64) -> str {
     if end < body.len() && body.byte(end) == body.byte(i) { writing(vein.text.slice(body, i + 1, end)) } else { "" }
 }
 
-/// The address and method of a call like `fetch("/x", {method: "POST"})` or `ajax({url: "/x", type:
+/// The addresses and methods of a call like `fetch("/x", {method: "POST"})` or `ajax({url: "/x", type:
 /// "POST"})`, whose arguments start at `from`. Takes what it reads from `budget`.
-priv fn arguments(body: str, from: u64, jquery: bool, mut budget: u64) -> (str, str) {
-    let (path, method) = (joined(body, from), "")
+priv fn arguments(body: str, from: u64, jquery: bool, mut budget: u64) -> Vec<(str, str)> {
+    let path = addresses(body, from)
+    let method = Choice {}
     let to = std.num.min(body.len(), from + std.num.min(budget, MAX_ARGUMENTS))
     let depth: u64 = 1
     // The word after a `{` or `,`, which is a key if a colon follows.
     let word = ""
     let first = true
     let i = from
-    while i < to && depth > 0 && (path.is_empty() || method.is_empty()) {
+    while i < to && depth > 0 && (path.says_nothing() || method.says_nothing()) {
         let b = body.byte(i)
         let start = i
         i += 1
@@ -118,8 +178,8 @@ priv fn arguments(body: str, from: u64, jquery: bool, mut budget: u64) -> (str, 
             word = if first && depth == 2 && i - start < 10 { vein.text.slice(body, start, i) } else { "" }
             first = false
         } else if b == ':' {
-            if depth == 2 && word == "url" { path = joined(body, i) }
-            if depth == 2 && (word == "method" || jquery && word == "type") { method = quoted_method(body, i) }
+            if depth == 2 && word == "url" { path = addresses(body, i) }
+            if depth == 2 && (word == "method" || jquery && word == "type") { method = methods(body, i) }
             word = ""
         } else if !std.text.is_ascii_space(b) {
             if b == '{' || b == '[' || b == '(' { depth += 1 }
@@ -129,7 +189,7 @@ priv fn arguments(body: str, from: u64, jquery: bool, mut budget: u64) -> (str, 
         }
     }
     budget -= std.num.min(budget, i - from)
-    (path, method)
+    paired(path, method)
 }
 
 /// The name that ends at `end`, as far as it's short.
@@ -216,25 +276,31 @@ pub fn script_calls(t: vein.target.Target, by: str, body: str) -> Vec<Call> {
         let owner = if dot > 0 && body.byte(dot - 1) == '.' { called_name(body, dot - 1) } else { "" }
         let dotted = dot > 0 && body.byte(dot - 1) == '.'
         let jquery = owner == "$" || owner == "jQuery"
-        let (address, method) = ("", if dotted { writing(name) } else { "" })
+        let calls: Vec<(str, str)> = []
+        let method = if dotted { writing(name) } else { "" }
         if !method.is_empty() {
-            address = joined(body, i + 1)
+            calls = paired(addresses(body, i + 1), Choice { values: [method] })
+        } else if name.is_empty() && i > 0 && body.byte(i - 1) == ']' {
+            // `axios[e ? "put" : "post"](url)`.
+            let open = i - 1
+            while open > 0 && i - open < 100 && body.byte(open) != '[' { open -= 1 }
+            let chosen = methods(body, open + 1)
+            if body.byte(open) == '[' && !chosen.says_nothing() { calls = paired(addresses(body, i + 1), chosen) }
         } else if name == "open" {
-            method = quoted_method(body, i + 1)
-            let comma = skip_space(body, skip_space(body, i + 1) + method.len() + 2)
-            if !method.is_empty() && comma < body.len() && body.byte(comma) == ',' { address = joined(body, comma + 1) }
+            let chosen = methods(body, i + 1)
+            let comma = value_stop(body, i + 1, ',')
+            if !chosen.says_nothing() && comma < body.len() && body.byte(comma) == ',' { calls = paired(addresses(body, comma + 1), chosen) }
         } else {
             let at = skip_space(body, i + 1)
             if at >= body.len() { continue }
-            let telling = body.byte(at) == '{' || name == "fetch" || name == "ajax" || name == "axios" || is_quote(body.byte(at)) && joined(body, at).contains("/")
+            let telling = body.byte(at) == '{' || name == "fetch" || name == "ajax" || name == "axios" || is_quote(body.byte(at)) && addresses(body, at).values.any({ a => a.contains("/") })
             if telling && budget > 0 {
-                let read = arguments(body, i + 1, name == "ajax", mut budget)
-                address = read.0
-                method = read.1
+                calls = arguments(body, i + 1, name == "ajax", mut budget)
             }
         }
-        if method.is_empty() { continue }
-        if written(t, method, address, !jquery && name != "fetch" && name != "open") is .Some(w) { found.push(w) }
+        for (address, verb) in calls {
+            if !verb.is_empty() && written(t, verb, address, !jquery && name != "fetch" && name != "open") is .Some(w) { found.push(w) }
+        }
     }
     // A script that quotes `/api` but no path below it puts that in front itself.
     set = set || !bases.any({ b => ["\"", "'", "`"].any({ q => !b.path.is_empty() && body.contains("$q${b.path}/") }) })

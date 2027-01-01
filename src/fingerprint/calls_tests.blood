@@ -14,8 +14,17 @@ test "scripts tell the methods of their calls" {
 }
 
 test "calls that say nothing of use are left out" {
-    for js in ["axios.get(\"/api/x\")", "fetch(\"/api/x\")", "fetch('/api/x',{method:'GET'})", "fetch('/api/x',{method:m})", "fetch('/api/x',{method:e?'PUT':'POST'})", "$.ajax({url:'/api/x'})", "f({url:'/api/x',type:'post'})", "xhr.open('GET','/api/x')", "window.open('/api/x','POST')",
+    for js in ["axios.get(\"/api/x\")", "fetch(\"/api/x\")", "fetch('/api/x',{method:'GET'})", "fetch('/api/x',{method:m})", "fetch('/api/x',{method:e?'GET':'HEAD'})", "a['x'](1)", "fetch(e?'/api/x':'/api/y')", "$.ajax({url:'/api/x'})", "f({url:'/api/x',type:'post'})", "xhr.open('GET','/api/x')", "window.open('/api/x','POST')",
         "m.delete('key')", "c.post(u)", "c.post(u+'/x')".replace("u+'/x'", "u"), "c.post('https://b.com/api/x')", "c.post('//b.com/api/x')", "c.post(`$${u}`)", "post('/api/x')", "c.post('/a b')", "c.post('/api/x\n')", "c.put('/img/a.png')", "c.post('javascript:x/y')", "c.post('/\u{1b}[2Jab')"] { assert called(js)?.is_empty() }
+}
+
+test "methods and addresses chosen at run time are both taken" {
+    for (js, want) in [
+        ("fetch('/api/x',{method:e?'PUT':'POST'})", ["PUT /api/x", "POST /api/x"].to_vec()), ("fetch('/api/x',{method:\"a\"===e.mode ? 'GET' : 'POST'})", ["POST /api/x"].to_vec()),
+        ("fetch(e.id?`/api/x/$${e.id}`:'/api/x',{method:e.id?'PUT':'POST'})", ["PUT /api/x/{id}", "POST /api/x"].to_vec()), ("fetch(a?'/api/x':'/api/y',{method:b?'PUT':'POST'})", ["PUT /api/x", "POST /api/x", "PUT /api/y", "POST /api/y"].to_vec()),
+        ("c[e?'put':'post']('/api/x',d)", ["PUT /api/x", "POST /api/x"].to_vec()), ("c['delete']('/api/x')", ["DELETE /api/x"].to_vec()), ("x.open(e?'PUT':'POST','/api/x')", ["PUT /api/x", "POST /api/x"].to_vec()),
+        ("c.post(u?.a?'/api/x':'/api/y',d)", ["POST /api/x", "POST /api/y"].to_vec()), ("f({url:e?'/api/x':'/api/y',method:'post'})", ["POST /api/x", "POST /api/y"].to_vec()),
+    ] { assert called(js)? == want }
 }
 
 test "parts that vary become placeholders" {
