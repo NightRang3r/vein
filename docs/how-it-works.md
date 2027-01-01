@@ -65,6 +65,7 @@ Hits are read again, and add to the scan:
 - words a page uses are tried as paths
 - backup names are tried next to files, like `config.php.bak` and `config_old.php`
 - a newly recognized technology adds its lists, also in the folder where it was found
+- three different names right in the base folder that answer JSON show that an API starts there, which [adds two lists](wordlists.md#the-order)
 - directory listings are read to the bottom, and no names are guessed inside them
 
 `-na` turns off following links and adding words and lists. `-nm` turns off backup names, missing numbers and names derived from the target.

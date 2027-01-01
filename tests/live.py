@@ -297,6 +297,29 @@ def common_api_routes(vein):
         check(not site.asked("/api/webinars"), "routes were tried without a sign of an API")
 
 
+
+@case
+def api_at_the_base(vein):
+    """resource names are tried in the base folder where an API starts there, and nowhere else"""
+    data = lambda names: {f"/shop/{n}": reply(json.dumps({n: "x" * 9 * i}), kind="application/json") for i, n in enumerate(names)}
+    there = data(["revisions", "articles/popular", "users", "orders", "products"])
+    front = {"/shop/": reply("<title>Shop</title>", 200, "X-Powered-By: PHP/8.2")}
+    signs = [
+        (there, reply('{"error":"no such route"}', 404, kind="application/json")),
+        ({**there, "/shop/": reply('{"name":"shop"}', kind="application/json")}, None),
+        (there, None),
+    ]
+    for routes, missing in signs:
+        with Site({**front, **routes}, missing) as site:
+            got = vein.run("-u", f"{site.url}/shop/", "-rl", 0, "-nh")
+            same(set(got.paths) - {"/shop/"}, set(there), "findings")
+            same((got.row("/shop/revisions")["source"], got.row("/shop/articles/popular")["source"]), ("resources", "routes"), "sources")
+    login = reply('{"error":"login"}', 401, kind="application/json")
+    for routes, missing in [(data(["users", "orders", "health", "api/teams", "orders/1"]), None), (data(["users", "orders"]), login)]:
+        with Site({**front, **routes}, missing) as site:
+            vein.run("-u", f"{site.url}/shop/", "-rl", 0, "-nh")
+            check(not site.asked("/shop/revisions") and not site.asked("/shop/articles/popular"), "names were tried without a sign of an API")
+
 @case
 def missing_numbers(vein):
     """gaps in numbered pages are tried, also where a number that doesn't exist gets a page"""

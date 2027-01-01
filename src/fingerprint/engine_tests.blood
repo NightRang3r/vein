@@ -178,3 +178,17 @@ test "scripts that load later are read, and no more than a few" {
         assert run(t, mut b, 2).later.is_empty()
     }
 }
+
+priv fn data(status: u64) -> vein.http.Response {
+    vein.http.Response { status, body: "{\"error\":1}", headers: [vein.http.Header { name: "content-type", value: "application/problem+json" }] }
+}
+
+test "an api at the base folder shows in its not-found or front page" {
+    for (front, missing, api) in [(html(200, "", "hi"), data(404), true), (data(200), html(404, "", "no"), true), (html(200, "", "hi"), html(404, "", "no"), false), (data(401), data(401), false), (html(200, "", "hi"), data(403), false)] {
+        let site = vein.http.Site { fallback: missing.clone() }.with("/shop/", front.clone())
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
+            let b = Board.new(parse_signatures(BUILTIN)?)
+            assert !run(vein.target.parse("http://a.test/shop/")?, mut b, 2).api.is_empty() == api
+        }
+    }
+}

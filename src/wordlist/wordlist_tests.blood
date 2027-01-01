@@ -250,3 +250,24 @@ test "only lists that the user named are tried whole in every folder" {
         assert got.any({ s => s.words == ["login"] && !s.later && !s.asked })
     }
 }
+
+test "names of resources are tried where an api starts at the base folder" {
+    provide { std.sys.MemFs } {
+        let t = vein.target.parse("http://a.com/shop/")?
+        let p = vein.fingerprint.Profile { techs: [tech("php", "language")] }
+        assert !plan(t, p, Options {})?.any({ s => s.name == "resources" || s.name == "routes" })
+        p.api = "not-found page is JSON"
+        let names = parts(t, p, "resources")?
+        assert names.len() == 1 && names[0].stock && names[0].rooted && names[0].words.contains("revisions") && names[0].words.contains("roles")
+        let routes = parts(t, p, "routes")?
+        assert routes[0].words.len() == 3500 && routes[0].words[0] == "categories" && routes[0].words[1500] == "api/categories"
+        assert !plan(t, p, Options { exclude: ["resources", "routes"] })?.any({ s => s.name == "resources" || s.name == "routes" })
+        // Where the routes are tried in the base folder anyway, they are not listed twice.
+        assert parts(vein.target.parse("http://a.com/api/")?, p, "routes")?[0].words.len() == 1500
+    }
+}
+
+test "what could be a resource of an api" {
+    assert is_root_resource("users") && is_root_resource("Users/")
+    for path in ["", "/", "users/1", "users?x=1", "api", "v1", "health", "Status/", "manifest.json", ".well-known"] { assert !is_root_resource(path) }
+}

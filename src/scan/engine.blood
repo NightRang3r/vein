@@ -30,6 +30,8 @@ const MAX_LISTED_LEVELS: u64 = 12
 const MAX_PAGE_WORDS: u64 = 500
 /// Resources of an API that get a look below them.
 const MAX_RESOURCES: u64 = 100
+/// Names right in the base folder that answer JSON before it counts as the start of an API.
+const API_NAMES: u64 = 3
 /// How often a made-up name is asked for again when it gets no proper answer.
 const MAX_TRIES: u64 = 3
 /// Words of the long lists that each finding in a folder pays for there.
@@ -149,6 +151,8 @@ pub struct Engine {
     /// Whether to fingerprint again as soon as nothing is under way.
     priv stale: bool
     priv resources: u64
+    /// Names right in the base folder that answered JSON.
+    priv data: Set<str>
     /// Endpoints named with a method that can change data, by method and path.
     priv calls: Map<str, vein.fingerprint.Call>
     /// Paths that never got a proper answer.
@@ -174,7 +178,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [], recased: 0,
         errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), left: Set.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
-        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(), waiting: Map.new(), paid: Map.new(), begun: Map.new(),
+        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, data: Set.new(), calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(), waiting: Map.new(), paid: Map.new(), begun: Map.new(),
         done: Set.new(), known: Set.new(),
     }
 }
@@ -562,19 +566,12 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
     let fresh = [t.label() for t in p.techs if !e.profile.has(t.id)]
     vein.console.info(if fresh.is_empty() { "No new technologies identified" } else { "Newly identified: ${vein.console.printable(std.text.join(fresh, ", "), 600)}" })
     p.case_insensitive = p.case_insensitive || e.profile.case_insensitive
+    if p.api.is_empty() { p.api = e.profile.api.clone() }
     if e.options.max_words > 0 { e.give_back() }
     e.profile = p
     e.refold()
-    let had: Set<str> = Set.new()
-    for s in e.sources { for w in s.words { let _ = had.insert("${s.name}\t$w") } }
     let grown: Option<Vec<vein.wordlist.Source>> = try vein.wordlist.plan(e.target, e.profile, e.lists)
-    let added: Vec<vein.wordlist.Source> = []
-    for s in grown ?? [] {
-        let words = s.words.filter { w => !had.contains("${s.name}\t$w") }
-        if words.is_empty() { continue }
-        vein.console.info("Added wordlist ${s.name} (${s.reason}, ${words.len()} words)")
-        added.push(vein.wordlist.Source { words, ..s.clone() })
-    }
+    let added = e.unheard(grown ?? [])
     e.sources.append_cloned(added)
     let first = added.clone()
     if e.options.max_words > 0 {
@@ -588,6 +585,20 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
         let s = first[first.len() - 1 - i].clone()
         e.jump(Batch { dir: e.target.base.clone(), name: s.name, words: s.words, absolute: s.absolute, listed: true })
     }
+}
+
+/// The words of these lists that the scan doesn't have yet.
+priv fn Engine.unheard(e: Engine, lists: Vec<vein.wordlist.Source>) -> Vec<vein.wordlist.Source> needs { vein.console.Console } {
+    let had: Set<str> = Set.new()
+    for s in e.sources { for w in s.words { let _ = had.insert("${s.name}\t$w") } }
+    let out: Vec<vein.wordlist.Source> = []
+    for s in lists {
+        let words = s.words.filter { w => !had.contains("${s.name}\t$w") }
+        if words.is_empty() { continue }
+        vein.console.info("Added wordlist ${s.name} (${s.reason}, ${words.len()} words)")
+        out.push(vein.wordlist.Source { words, ..s.clone() })
+    }
+    out
 }
 
 /// Lets the listed words that a block refused wait in the queue again, as if nobody had asked for
@@ -944,6 +955,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     }
     if e.options.adaptive {
         e.learn(job, page, f.content_type)
+        e.learn_api(f)
         if index {
             e.read_index(job, page)
         } else {
@@ -1037,6 +1049,16 @@ priv fn Engine.learn(mut e: Engine, job: Job, whole: vein.fingerprint.Page, cont
         let s = nearby[nearby.len() - 1 - i].clone()
         e.jump(Batch { dir: dir.clone(), name: s.name, words: s.words, depth: job.depth, hops: job.hops })
     }
+}
+
+/// Counts a finding that is data, and queues the lists for an API at the base folder once there are
+/// enough of them.
+priv fn Engine.learn_api(mut e: Engine, f: Finding) needs { vein.console.Console, std.sys.Fs } {
+    if !e.profile.api.is_empty() || !e.lists.only.is_empty() || !f.content_type.contains("json") || !f.path.starts_with(e.target.base) { return }
+    if !vein.wordlist.is_root_resource(vein.text.tail(f.path, e.target.base.len())) || !e.data.insert(name_of(f.path).lower()) || e.data.len() < API_NAMES { return }
+    e.profile.api = "${std.text.join([n.clone() for n in e.data.items_view()], ", ")} answer JSON"
+    let grown: Option<Vec<vein.wordlist.Source>> = try vein.wordlist.plan(e.target, e.profile, e.lists)
+    for s in e.unheard(grown ?? []) { if !s.absolute { e.add(s) } }
 }
 
 /// Queues what a finding links to.

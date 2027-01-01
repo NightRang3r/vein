@@ -1,0 +1,13 @@
+/// Names of API resources that the other lists lack, from the descriptions of 624 providers at APIs.guru
+/// (github.com/APIs-guru/openapi-directory, CC0).
+///
+/// To refresh it, drop the start of each path as for the routes list. Keep the names that at least three
+/// providers use as the first part of a path or before a parameter, like `dashboards` in
+/// `/orgs/{id}/dashboards/{id}`, most providers first. Then drop what the lists `api`, `common` and
+/// `routes` have, anything but lowercase names, and words that tell the server to do something.
+namespace vein.wordlist
+
+pub const RESOURCES: str = r#"
+deployments connections environments secrets emails invitations workflows artifacts sms triggers records steps operations credentials databases functions snapshots builds connectors collaborators clusters licenses volumes calls commands namespaces authorizations tracks repositories analyses entity registrations transfers name revisions balance following runs buckets bulk queries containers endpoints firewalls pipelines recordings statements tables assignments attribute blobs children dimensions executions persons commits convert detect milestones replies aliases automations cluster custom_fields drives refunds shipment specs transaction transfer checks dashboards errors org shares voice annotations block certs consumers methods nearest owners ports result systems attachment columns credit responses tax changes distributions drivers ip ips names patients payouts publisher render subaccounts access-tokens answers associations bank-accounts broadcasts certificate classifications code
+datasources developers dns geofences key lines model payout phone phone_numbers predictions proposals publishers shipments agent assessments custom-fields datastores describe dictionaries evaluations genes invites journal-entries manifests photo purchases refund relationships role scans structures wireless accounting admins alias annotation caches captions disks generate heartbeat interfaces invoice-items link loggers markdown ocr outputs overrides owner parts prefixes replicas screens sku term tracking tree type username verification vlans
+"#

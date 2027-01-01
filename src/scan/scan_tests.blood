@@ -1419,3 +1419,20 @@ test "a scan stopped inside a folder comes just as far when resumed" {
         }
     }
 }
+
+test "three names that answer json give away an api at the base folder" {
+    for (third, learned) in [("/shop/tasks", true), ("/shop/health", false), ("/shop/api/tasks", false), ("/shop/teams/9", false), ("/shop/tasks.json", false), ("/tasks", false)] {
+        let site = vein.http.Site {}.with("/shop/users", json_reply("[1]")).with("/shop/teams/", json_reply("{\"team\":7}")).with(third, json_reply("[1,2,3]"))
+            .with("/shop/revisions", json_reply("[\"first\",\"second\"]")).with("/shop/articles/popular", json_reply("[\"the one everybody reads\"]"))
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let e = engine(options()?)?
+            e.target.base = "/shop/"
+            e.profile.techs = [vein.fingerprint.Tech { id: "php", name: "PHP", category: "language", confidence: 100 }]
+            e.add(list(["users", "teams/", "teams/9", "/health", "api/tasks", "tasks.json", "tasks"]))
+            e.add(vein.wordlist.Source { name: "t", reason: "", words: ["/tasks"], absolute: true })
+            e.run()
+            assert found(e).contains(third) && found(e).contains("/shop/revisions") == learned && found(e).contains("/shop/articles/popular") == learned
+            assert e.sources.any({ s => s.name == "resources" }) == learned && !e.profile.api.is_empty() == learned
+        }
+    }
+}

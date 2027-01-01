@@ -28,6 +28,8 @@ pub struct Profile {
     pub case_insensitive: bool = false
     /// How a made-up name was answered, 0 when unknown.
     pub missing: u64 = 0
+    /// What shows that an API starts right at the base folder, empty when nothing does.
+    pub api: str = ""
     /// Statuses of everything else that was asked for, by address. What was refused may have met a
     /// block, which only later answers can tell.
     pub answers: Map<str, u64> = Map.new()
@@ -53,6 +55,9 @@ pub fn random_name() -> str needs { std.sys.Random } {
     let raw = std.sys.Random.bytes(6) ?? [7, 3, 9, 1, 5, 8]
     "vn${std.enc.hex_str(raw)}"
 }
+
+/// Whether an answer is data, and neither a refusal nor a failure, which say little about the rest.
+priv fn is_data(r: vein.http.Response) -> bool { r.ok() && (r.status < 300 || r.status == 404) && r.content_type().contains("json") }
 
 /// The parts of a refusal that don't depend on the requested name.
 priv fn refusal(r: vein.http.Response, name: str) -> str {
@@ -93,6 +98,7 @@ priv fn read_front(t: vein.target.Target, start: str, mut b: Board, mut out: Pro
             out.ip = r.ip.clone()
             out.protocol = r.protocol.clone()
             out.length = r.length
+            if path == t.base && is_data(r) { out.api = "front page is JSON" }
             b.observe_cert(r.cert)
             for line in r.cert {
                 if !line.contains("Alternative Name") { continue }
@@ -134,6 +140,7 @@ priv fn read_refusals(t: vein.target.Target, mut out: Profile, mut b: Board) -> 
     let got = vein.http.fetch_all(move reqs)
     let missing = got[0].body.lower()
     out.missing = got[0].status
+    if is_data(got[0]) { out.api = "not-found page is JSON" }
     for r in got {
         // A wildcard site answers 200 to everything: that body is a page, not a refusal.
         if r.ok() && r.status >= 400 { b.observe_error(Page.from(r, "")) }

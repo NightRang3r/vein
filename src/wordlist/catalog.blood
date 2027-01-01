@@ -69,6 +69,7 @@ pub fn catalog() -> Vec<Entry> {
         entry("exposures", "Version control, secrets, configuration and logs", .Exposure, "", EXPOSURES),
         entry("api", "REST endpoints and API documentation", .Exposure, "", API),
         entry("routes", "API routes seen on many websites", .General, "", ROUTES),
+        entry("resources", "Resource names for APIs that start right at the target's root or base folder", .General, "", RESOURCES),
         entry("common", "Directories and routes seen on any kind of site", .General, "", COMMON),
         entry("names", "File names tried with every extension", .General, "", NAMES),
         entry("backups", "Archives and database dumps", .General, "", BACKUPS),

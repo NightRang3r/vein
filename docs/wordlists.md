@@ -29,6 +29,8 @@ Where the target really serves `.aspx`, `.jsp`, `.asp` or `.cfm` pages, about 4,
 
 The `routes` list holds 1,500 API routes seen on many websites. They are tried below the folders where the target has its API, or else below `/api/`, and the first 500 also below `/api/v1/`. `-ew routes` leaves them out.
 
+Some APIs start right at the root, or at the base folder you gave. vein assumes that when the front page or the not-found page there is JSON, or once three different names right in that folder answer JSON. Folders like `/api` and checks like `/health` don't count. Then it also tries the `routes` list there, and the `resources` list: names like `/revisions` or `/workflows` that APIs often have. That takes about 1,000 more requests, and more where nothing else hinted at an API, since the other API lists join in then. `-ew resources,routes` leaves both out.
+
 Two kinds of entries are left out of the SecLists files that vein chooses: attacks like `..%5c../win.ini`, which name no page, and the images, fonts and scripts that a product ships with. Name the list with `-w` or `-aw` to have them all.
 
 `-mw 2000` stops after 2,000 listed words per folder. As the best come first, that cuts the least likely. With `-r`, [folders get less than the root](large-scans.md#recursion) anyway.

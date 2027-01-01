@@ -12,6 +12,16 @@ const RESOURCE: str = r#"
 1 0 me self current mine all list search find filter query count total stats summary recent latest new create add update delete bulk batch import export download upload reset verify validate invite login register token permissions roles settings config status health history logs audit admin public private schema docs
 "#
 
+/// Paths that many websites answer with JSON, whether or not they have an API there.
+const CHECKS: [str; 14] = ["health", "healthz", "healthcheck", "health-check", "status", "ping", "version", "info", "metrics", "ready", "readyz", "live", "livez", "graphql"]
+
+/// Whether a path, relative to the target's base, could be a resource of an API that starts there:
+/// `users`, but no file, no check, nothing in a folder and no folder of an API.
+pub fn is_root_resource(path: str) -> bool {
+    let name = (if path.ends_with("/") { vein.text.slice(path, 0, path.len() - 1) } else { path.clone() }).lower()
+    !name.is_empty() && !["/", ".", "?"].any({ x => name.contains(x) }) && !is_branch(name) && !CHECKS.any({ c => c == name })
+}
+
 /// `v1`, `v2.1`.
 fn is_version(name: str) -> bool {
     if name.len() < 2 || name.len() > 5 || !name.starts_with("v") || !std.text.is_ascii_digit(name.byte(1)) { return false }

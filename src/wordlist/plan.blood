@@ -100,6 +100,7 @@ priv fn api_signal(p: vein.fingerprint.Profile, host: str) -> str {
         if path.contains("/wp-json/") { continue }
         if path.contains("/api") || path.contains("/rest/") || path.contains("/v1/") { return "target mentions $path" }
     }
+    if !p.api.is_empty() { return p.api.clone() }
     if host.starts_with("api") { return "host name" }
     if !p.techs.any({ t => !infrastructure(t) }) { return "stack not identified" }
     ""
@@ -126,6 +127,7 @@ priv fn routes(t: vein.target.Target, p: vein.fingerprint.Profile, reason: str, 
     let usual: Vec<str> = []
     let out: Vec<Source> = []
     let bases = api_bases(t, p, derived)
+    if !p.api.is_empty() && !bases.contains("") { usual.append_cloned(words) }
     for i in 0..bases.len() {
         let below = ["${bases[i]}$w" for w in words[..std.num.min(if i == 0 { words.len() } else { SECOND }, words.len())]]
         if is_usual(bases[i]) { usual.append_cloned(below) } else { out.push(Source { rooted: true, ..source("derived", "API routes below ${t.base}${bases[i]}", below) }) }
@@ -257,7 +259,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
             }
         }
         for e in all {
-            if e.tier != tier || !e.tags.is_empty() || e.name == "routes" { continue }
+            if e.tier != tier || !e.tags.is_empty() || e.name == "routes" || e.name == "resources" { continue }
             if e.name == "names" {
                 for ext in extensions {
                     let why = suggested.find_index({ s => s.0 == ext && !explicit })
@@ -279,6 +281,7 @@ pub fn plan(t: vein.target.Target, p: vein.fingerprint.Profile, o: Options) -> V
     let long: Vec<Source> = if o.exclude.contains("seclists") { [] } else { from_seclists(p, t.host, o.seclists, extensions) }
     let api = api_signal(p, t.host)
     if !api.is_empty() && !o.exclude.contains("routes") { long.append_cloned(routes(t, p, api, o.mutations)) }
+    if !p.api.is_empty() { long.push(Source { rooted: true, ..stock("resources", p.api, resources(split_builtin("$RESOURCES$API"))) }) }
     long.sort_by { a, b => a.words.len().cmp(b.words.len()) }
     auto.append_cloned(long)
     let listed: Vec<Source> = []
