@@ -238,6 +238,108 @@ test "a block that stays ends the scan without block pages among the findings" {
     }
 }
 
+priv fn slow() -> vein.http.Response { vein.http.Response { status: 429, body: "slow down" } }
+
+test "being told to slow down at the start is waited out" {
+    // The made-up name alone, both control requests, and more than one pause.
+    for range in [(2u64, 2u64), (1, 2), (1, 60)] {
+        let site = vein.http.Site { block_from: range.0, block_to: range.1, block: slow() }
+        for i in 0u64..20 { site = site.page("/p${i * 10}", 200, "x ".repeat(i + 1)) }
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 56
+            let e = engine(o)?
+            // The fingerprint met the limit, too.
+            e.profile.status = 429
+            e.add(list(numbered(200)))
+            e.run()
+            assert e.stopped == "" && e.findings.len() == 20 && e.watch.missing == 404
+        }
+    }
+}
+
+test "a target that only ever says slow down ends the scan early" {
+    let site = vein.http.Site { fallback: slow() }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        let e = engine(o)?
+        e.add(list(numbered(500)))
+        e.run()
+        assert e.stopped == "it blocks every request (status 429)" && e.saved().done.is_empty()
+        assert vein.http.Http.stats().requests < 30
+    }
+}
+
+test "a block that began before the scan doesn't become the normal answer" {
+    // Short, and past a few checks, with a front page that is missing or not.
+    for status in [403u64, 406, 503] {
+        for to in [2u64, 40, 150] {
+            for front in [404u64, 200] {
+                let site = vein.http.Site { block_from: 1, block_to: to, block: html(status, "denied") }.page("/", front, "front")
+                for i in 0u64..30 { site = site.page("/p${i * 10}", 200, "x ".repeat(i + 1)) }
+                provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                    let o = options()?
+                    o.window = 8
+                    let e = engine(o)?
+                    e.profile.status = status
+                    e.add(list(numbered(300)))
+                    e.run()
+                    assert e.stopped == "" && e.findings.len() == 30 && !e.findings.any({ f => f.status == status })
+                    assert e.watch.missing == 404 && e.watch.doubted.is_empty()
+                }
+            }
+        }
+    }
+}
+
+test "soft 404s stay out after a block at the start" {
+    // The block can end at any point of the comparison with made-up names.
+    for to in 2u64..150 {
+        let site = vein.http.Site { fallback: html(200, "nothing at {path} here"), block_from: 1, block_to: to, block: html(403, "denied") }.page("/p7", 200, "one of its own")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            let e = engine(o)?
+            e.add(list(numbered(200)))
+            e.run()
+            assert e.stopped == "" && found(e) == ["/p7"]
+        }
+    }
+}
+
+test "a front page refused only since the fingerprint is a block" {
+    let site = vein.http.Site { block_from: 1, block_to: 12, block: html(403, "denied") }.page("/", 200, "front").page("/p5", 200, "real")
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.window = 8
+        let e = engine(o)?
+        e.profile.status = 200
+        e.add(list(numbered(50)))
+        e.run()
+        // It was waited out at once, not noticed later.
+        assert e.stopped == "" && found(e) == ["/p5"] && e.watch.strikes > 0
+    }
+}
+
+test "a site that refuses every unknown path is scanned without a pause" {
+    for front in [403u64, 200] {
+        let site = vein.http.Site { fallback: html(403, "no") }.page("/", front, "front").page("/p150", 200, "real").with("/p7", html(403, "no, this one is for staff only"))
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            let e = engine(o)?
+            e.profile.status = front
+            e.add(list(numbered(300)))
+            e.run()
+            assert e.stopped == "" && found(e) == ["/p150", "/p7"] && e.watch.strikes == 0
+            assert vein.http.Http.stats().requests < 320
+            // Only where the front page is refused as well may all of it have been a block.
+            assert (e.saved().done.len() > 290) == (front == 200)
+        }
+    }
+}
+
 test "a protected area is not a block" {
     let site = vein.http.Site {}
     for i in 0u64..200 { site = site.page("/p$i", 403, "no") }

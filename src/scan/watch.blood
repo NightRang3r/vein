@@ -4,6 +4,9 @@
 /// two control requests decide: the front page and a made-up name, compared with how they answered
 /// at the start. Rows of dropped connections are checked the same way. Unusual answers are held back until later ones look normal, so block pages are
 /// never taken for findings and the paths they swallowed are asked for again.
+///
+/// The start itself can fall into a block. Being told to slow down is never normal. Other refusals
+/// may be how a target answers, so they count until a check gets something better.
 namespace vein.scan
 
 /// Equal unusual answers in a row that call for a check.
@@ -32,6 +35,11 @@ struct Watch {
     /// Statuses of the control requests at the start, 0 when unknown.
     front: u64 = 0
     missing: u64 = 0
+    /// Whether the two above were taken from answers that may be normal.
+    settled: bool = false
+    /// Statuses of the latest control requests, 0 without an answer.
+    new_front: u64 = 0
+    new_missing: u64 = 0
     /// Control requests still to be answered, and what was wrong with the answers so far.
     waiting: u64 = 0
     wrong: str = ""
@@ -47,9 +55,39 @@ struct Watch {
     /// Highest tag that got a normal answer.
     healthy: u64 = 0
     held: Vec<Held> = []
+    /// Requests refused like made-up names are. Lost ones, should that turn out to be a block.
+    doubted: Vec<Job> = []
 }
 
 fn blocky(status: u64) -> bool { status == 403 || status == 406 || status == 429 || status == 503 }
+
+/// An answer that a target gives rather than a firewall or a broken server.
+fn sound(status: u64) -> bool { status != 0 && status < 500 && !blocky(status) }
+
+/// Whether everything was refused at the start, which a closed site and a block have in common.
+fn Watch.doubtful(w: Watch) -> bool { blocky(w.front) && blocky(w.missing) }
+
+/// Takes the latest control answers as normal. Answers what is wrong when they can only be a block.
+fn Watch.settle(mut w: Watch) -> str {
+    let (front, missing) = (w.new_front, w.new_missing)
+    let worse = front == 429 || (blocky(front) && w.front != 0 && !blocky(w.front))
+    if missing == 429 || (blocky(missing) && worse) { return "status $missing" }
+    w.settled = true
+    w.missing = missing
+    // The fingerprint may have met the block, too.
+    if sound(front) && blocky(w.front) || w.front == 0 && front != 429 { w.front = front }
+    ""
+}
+
+/// Whether the latest control answers show that the first ones came from a block. They are the
+/// normal ones from then on.
+fn Watch.lifted(mut w: Watch) -> bool {
+    let open = blocky(w.missing) && w.new_missing == 404 || w.doubtful() && (sound(w.new_missing) || sound(w.new_front))
+    if !open { return false }
+    if w.new_missing != 0 { w.missing = w.new_missing }
+    if w.new_front != 0 { w.front = w.new_front }
+    true
+}
 
 fn Watch.unusual(w: Watch, r: vein.http.Response) -> bool { r.ok() && (blocky(r.status) || (w.missing != 0 && r.status != w.missing)) }
 
@@ -73,10 +111,11 @@ fn Watch.note(mut w: Watch, tag: u64, r: vein.http.Response) -> bool {
 /// What is wrong with a control answer, empty when nothing is.
 fn Watch.problem(w: Watch, c: Control, r: vein.http.Response) -> str {
     let before = if c == .Front { w.front } else { w.missing }
+    if c == .Missing && r.status == 429 { return "status 429" }
     if before == 0 || r.status == before && r.ok() { return "" }
     if !r.ok() { return r.error.clone() }
     if c == .Front && r.status < 400 { return "" }
-    if c == .Missing && blocky(before) && r.status == 404 { return "" }
+    if blocky(before) && (r.status == 404 || (c == .Front || w.doubtful()) && sound(r.status)) { return "" }
     "status ${r.status}"
 }
 

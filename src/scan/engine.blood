@@ -254,7 +254,7 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
     if !e.watch.started {
         e.watch.started = true
         // The profile only knows how the front page answers GET.
-        if e.options.probe.methods[0] == "GET" { e.watch.front = e.profile.status }
+        if e.options.probe.methods[0] == "GET" && e.profile.status != 429 { e.watch.front = e.profile.status }
         e.control()
     }
     while e.watch.phase == .Normal && vein.http.Http.pending() < e.options.window {
@@ -302,6 +302,7 @@ priv fn Engine.unanswered(e: Engine) -> Vec<str> {
     for i in 0..e.redo.len() { if e.redo.get(i) is .Some(j) { left.push(j.to_owned()) } }
     for i in 0..e.more.len() { if e.more.get(i) is .Some(j) { left.push(j.to_owned()) } }
     for p in e.refused { left.push(p.job.clone()) }
+    if e.watch.doubtful() { left.append_cloned(e.watch.doubted) }
     e.parked.for_each { _, all => for p in all { left.push(p.job.clone()) } }
     [j.path.clone() for j in left if j.key.is_empty() && j.control == .None]
 }
@@ -322,6 +323,8 @@ priv fn Engine.wind_down(mut e: Engine) needs { vein.http.Http } {
 /// Sends the two control requests.
 priv fn Engine.control(mut e: Engine) needs { vein.http.Http, vein.console.Console, std.sys.Random } {
     e.watch.waiting = 2
+    e.watch.new_front = 0
+    e.watch.new_missing = 0
     e.watch.wrong = ""
     let method = e.options.probe.methods[0].clone()
     e.send(Job { path: e.target.base.clone(), method: method.clone(), source: "", depth: 0, hops: 0, control: .Front })
@@ -342,21 +345,21 @@ priv fn Engine.check(mut e: Engine) needs { vein.http.Http, vein.console.Console
 
 priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     e.watch.waiting -= 1
-    if e.watch.phase == .Normal {
-        if !r.ok() { return }
-        if job.control == .Missing {
-            e.watch.missing = r.status
-        } else if e.watch.front == 0 {
-            e.watch.front = r.status
-        }
-        return
-    }
-    let problem = e.watch.problem(job.control, r)
+    if r.ok() { if job.control == .Front { e.watch.new_front = r.status } else { e.watch.new_missing = r.status } }
+    let problem = if e.watch.settled { e.watch.problem(job.control, r) } else { "" }
     if !problem.is_empty() {
         e.watch.wrong = problem
         e.watch.silent = !r.ok()
     }
     if e.watch.waiting > 0 { return }
+    if !e.watch.settled {
+        e.watch.silent = e.watch.phase == .Paused && e.watch.new_front == 0 && e.watch.new_missing == 0
+        e.watch.wrong = if e.watch.silent { r.error.clone() } else { e.watch.settle() }
+        if e.watch.wrong.is_empty() && e.watch.doubtful() { vein.console.warn("${e.target.host} refuses its front page and made-up names alike (status ${e.watch.missing}), which may be a block") }
+        if e.watch.wrong.is_empty() && e.watch.phase == .Normal { return }
+    } else if e.watch.wrong.is_empty() && e.watch.lifted() {
+        e.reopen()
+    }
     let held = e.watch.held.clone()
     e.watch.held = []
     e.watch.streak = 0
@@ -364,14 +367,19 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
     if e.watch.wrong.is_empty() && e.watch.phase == .Checking {
         e.watch.phase = .Normal
         e.watch.limit = std.num.min(e.watch.limit * 2, MAX_STREAK)
-        for h in held { e.handle(h.job, h.reply) }
+        for h in held {
+            // A first 429 is asked for again anyway.
+            let counted = blocky(h.reply.status) && (h.reply.status != 429 || h.job.again)
+            if counted && blocky(e.watch.missing) && h.job.key.is_empty() { e.watch.doubted.push(h.job.clone()) }
+            e.handle(h.job, h.reply)
+        }
         return
     }
     for h in held { e.redo.push_back(h.job.clone()) }
     if e.watch.wrong.is_empty() {
         e.watch.phase = .Normal
         e.watch.limit = STREAK
-        vein.console.info("${e.target.host} answers normally again, continuing with ${e.watch.rate} requests per second")
+        if !e.watch.doubtful() { vein.console.info("${e.target.host} answers normally again, continuing with ${e.watch.rate} requests per second") }
         return
     }
     if e.watch.strikes >= PAUSES.len() {
@@ -388,6 +396,25 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
     vein.console.warn("${e.target.host} $state (${e.watch.wrong}), trying again in $pause seconds")
     e.watch.rate = vein.http.Http.hold(pause * 1000, !again)
     e.control()
+}
+
+/// Undoes what a block at the start did: its pages don't count as the not-found page any more, and
+/// the paths it refused are asked for again.
+priv fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
+    let lost = std.mem.take(mut e.watch.doubted)
+    for h in std.mem.take(mut e.watch.held) { if blocky(h.reply.status) { lost.push(h.job.clone()) } else { e.watch.held.push(h.clone()) } }
+    vein.console.info("${e.target.host} was blocking requests from the start and no longer does, asking again for ${lost.len()} paths")
+    for j in lost { if !e.marks.any({ m => m.path == j.path && m.method == j.method }) { e.redo.push_back(j.clone()) } }
+    // Block pages that wait for made-up names are among the lost ones already.
+    let parked: Map<str, Vec<Parked>> = Map.new()
+    e.parked.for_each { key, all => parked.insert(key.clone(), all.filter { p => !blocky(p.reply.status) }) }
+    e.parked = parked
+    let kept: Map<str, Baseline> = Map.new()
+    e.baselines.for_each { key, b =>
+        let shapes = b.shapes.filter { s => !blocky(s.status) }
+        if b.waiting > 0 || shapes.len() == b.shapes.len() { kept.insert(key.clone(), Baseline { shapes, waiting: b.waiting }) }
+    }
+    e.baselines = kept
 }
 
 priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
