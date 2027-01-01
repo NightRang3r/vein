@@ -23,7 +23,7 @@ tar xzf vein-*-macos-arm64.tar.gz
 ./vein -version
 ```
 
-On Linux, install libcurl first: `sudo apt-get install libcurl4` on Debian and Ubuntu. macOS has it.
+On Linux, install libcurl first: `sudo apt-get install libcurl4` on Debian and Ubuntu. macOS has it. The Linux builds run on Ubuntu 22.04, Debian 12, RHEL 9 and later, and the macOS build on macOS 15 and later.
 
 ### From source
 

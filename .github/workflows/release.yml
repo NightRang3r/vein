@@ -24,7 +24,15 @@ jobs:
       - run: blood build -o vein
         env:
           BLOOD_CPU: ${{ matrix.name == 'linux-arm64' && 'generic' || '' }}
+          # Linux before glibc 2.36 can't load the packed form.
+          BLOOD_NO_RELR: 1
       - run: python3 tests/live.py ./vein
+      - name: It also runs on Ubuntu 22.04
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/vein" -w /vein ubuntu:22.04 sh -ec '
+            apt-get -qq update && apt-get -qq install -y libcurl4 openssl python3 > /dev/null
+            python3 tests/live.py ./vein'
       - run: tar czf "vein-${GITHUB_REF_NAME#v}-${{ matrix.name }}.tar.gz" vein README.md LICENSE licenses
       - uses: actions/upload-artifact@v7
         with:
