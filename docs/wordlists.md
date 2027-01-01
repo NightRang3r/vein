@@ -21,11 +21,13 @@ Duplicates are only asked for once. From first to last:
 6. lists for the product, then for its language
 7. files that often leak, names made from the host, and words from the front page
 8. general lists
-9. the matching SecLists files, shortest first
+9. the matching SecLists files and, for a target that seems to have an API, routes that other APIs have, shortest list first
 
 With several technologies, each one's lists are used, applications before the servers under them. Lists added with `-aw` go before all of this.
 
 Where the target really serves `.aspx`, `.jsp`, `.asp` or `.cfm` pages, about 4,500 common words are tried with that extension too.
+
+The `routes` list holds 1,500 API routes seen on many websites. They are tried below the folders where the target has its API, or else below `/api/`, and the first 500 also below `/api/v1/`. `-ew routes` leaves them out.
 
 `-mw 2000` stops after 2,000 listed words per folder. As the best come first, that cuts the least likely.
 

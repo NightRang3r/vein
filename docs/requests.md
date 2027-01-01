@@ -39,6 +39,7 @@ vein -u https://example.com/api -x PUT -body @body.json  # body from a file
 > [!CAUTION]
 > vein sends the methods you name to every path it tries. PUT, PATCH and DELETE, and often POST, can change data on the target.
 
+- Without `-x`, `-body` or `-rr`, vein never sends POST, PUT, PATCH or DELETE. Endpoints that the target mentions with one of them are [listed as not checked](results.md#endpoints-that-were-not-checked). To check those that take POST, add `-x GET,POST`.
 - Fingerprinting always uses plain GET, with your headers.
 - The body goes with every method except GET and HEAD, or with GET when that is the only one. Its content type comes from `-H`, the saved request, or a look at the body. Binary bodies don't work.
 - With methods that take a body, 400, 411, 415 and 422 count as hits too, because an endpoint that complains about its input exists.

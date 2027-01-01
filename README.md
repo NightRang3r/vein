@@ -80,4 +80,4 @@ Each result reads from left to right: address, status, size, type, title, and th
 
 ## Licence
 
-[MIT](LICENSE). The wordlists and signatures that vein downloads have their own: SecLists is MIT, and Wappalyzer's rules come from a GPL-3.0 project. Neither is part of vein.
+[MIT](LICENSE). The wordlists and signatures that vein downloads have their own: SecLists is MIT, and Wappalyzer's rules come from a GPL-3.0 project. Neither is part of vein. The built-in `routes` list is a cleaned part of [Assetnote's wordlists](https://github.com/assetnote/wordlists) ([Apache-2.0](licenses/assetnote-wordlists.txt)), made from HTTP Archive data.

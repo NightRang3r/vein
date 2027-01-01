@@ -8,7 +8,7 @@ vein works in three steps: it finds out what the target runs, chooses paths that
 
 | Level | Looks at |
 |---|---|
-| 1, passive | headers, cookies, HTML, script names, names on the certificate |
+| 1, passive | headers, cookies, HTML and its comments, script names, names on the certificate |
 | 2, active | favicon hash, error pages, `OPTIONS`, `robots.txt`, sitemaps, as XML or plain text (also up to 10 more that `robots.txt` or a sitemap index names), and product-specific probes, which must differ from the site's not-found page |
 | 3, behaviour (default) | whether `x.php` is refused differently from `x.aspx`, whether paths ignore case, and which endpoints linked scripts mention |
 
@@ -40,6 +40,7 @@ Many sites answer "200 OK" to anything. So whatever looks like a hit is compared
 
 - A made-up name that gets no answer is asked for again, up to three times.
 - Some servers drop every request for a missing page. Findings there still count, with a warning that they could not be checked.
+- A refusal, like 403, is asked for once more before it counts, since it may come from a short block.
 - When more than 12 findings look the same, the rest are hidden.
 - `-nac` turns all of this off.
 
@@ -50,12 +51,17 @@ Hits are read again, and add to the scan:
 - links and script endpoints are followed
 - OpenAPI and Swagger descriptions, in JSON or YAML, are read for the paths they list
 - source maps are read for the routes in the site's original code. One that is cut at the 1 MiB vein reads of a response (`-rsr`) before its code ends is requested once more and read up to 16 MiB, for at most five maps per target. If that fails, it is tried once more later, and `-v` shows when it fails again
+- files that list their folder are read for the names in them: git's index (`.git/index`), `.DS_Store` and the `.svn/entries` of old Subversion versions. Settings, backups and server-side pages are tried first, assets and third-party folders are left out, and nothing is downloaded from the repository itself
+- JSON replies, `security.txt` and other small plain texts are read for paths and addresses on the target, at most 20 from one folder per reply, so a long list of products doesn't use up the scan
+- paths in HTML comments are tried, like `<!-- old admin: /admin-old/ -->`
+- forms, scripts and API descriptions also tell which method an endpoint takes. Many servers answer 404 to GET where only POST works, so such endpoints are [listed as not checked](results.md#endpoints-that-were-not-checked), up to 500 per target
+- numbers missing from a row are tried: where `/reports/1.html`, 2, 3 and 5 exist, vein asks for 4 and for two beyond each end, at most 24 per row and 200 per target
 - words a page uses are tried as paths
 - backup names are tried next to files, like `config.php.bak` and `config_old.php`
 - a newly recognized technology adds its lists, also in the folder where it was found
 - directory listings are read to the bottom, and no names are guessed inside them
 
-`-na` turns off following links and adding words and lists. `-nm` turns off backup names and names derived from the target.
+`-na` turns off following links and adding words and lists. `-nm` turns off backup names, missing numbers and names derived from the target.
 
 ### Noticing a block
 

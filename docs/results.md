@@ -14,7 +14,19 @@ Findings go to standard output and everything else to standard error, so pipes o
 
 **CSV** with `-csv`, with a header line. Cells that a spreadsheet would run as a formula are defused.
 
-With `-fpo -j`, each target gives one object with its technologies, versions, confidence and evidence, certificate names, other hosts, and the paths it mentions.
+A 405 also has `allow`, the methods the server names.
+
+With `-fpo -j`, each target gives one object with its technologies, versions, confidence and evidence, certificate names, other hosts, the paths it mentions, and under `endpoints` those it mentions with a method that can change data.
+
+## Endpoints that were not checked
+
+Some endpoints only answer to POST, PUT, PATCH or DELETE. vein never sends those on its own. Where the target mentions such an endpoint and GET led to nothing, it follows at the end of the target:
+
+```text
+https://example.com/api/import [POST] [not checked] [in /app.js]
+```
+
+Nothing is known about the answer, so these don't count as matches, and matchers and filters don't apply. In JSON and CSV they have the status 0, the source `unchecked`, and in `mentioned_in` the place that names them. `grep -v 'not checked'` leaves them out of a pipe.
 
 ## Where a finding came from
 
@@ -23,15 +35,18 @@ The last part names the list, or one of these:
 | Source | Means |
 |---|---|
 | `observed` | The target mentions it |
-| `derived` | A variant of something it mentions |
-| `linked` | A page or script found during the scan links to it |
+| `derived` | A variant of something it mentions, or a common API route in a folder it mentions |
+| `linked` | A page, script, JSON reply, plain text or HTML comment found during the scan names it |
+| `git-index`, `ds-store`, `svn-entries` | An exposed `.git/index`, `.DS_Store` or `.svn/entries` names it |
 | `openapi` | An API description lists it |
 | `sourcemap` | The original code in a source map names it |
 | `listing` | A directory listing shows it |
+| `numbers` | A number missing from a row of pages, or next to its ends |
 | `backup-of` | A copy next to something that exists |
 | `host`, `words` | Made from the host name, or from words on its pages |
 | `resource` | A common name below an API resource |
 | `ai` | A model proposed it |
+| `unchecked` | The target mentions it with a method vein didn't send |
 
 ## Matchers and filters
 
