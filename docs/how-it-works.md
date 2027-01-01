@@ -47,6 +47,8 @@ Many sites answer "200 OK" to anything. So whatever looks like a hit is compared
 - A refusal, like 403, is asked for once more before it counts, since it may come from a short block.
 - A page that was found as `/admin` isn't shown again as `/Admin`. After three of those, or on IIS, paths count as ignoring case, and other spellings are no longer asked for.
 - A redirect from `/images` to `/images/` is left out when that folder was already found.
+- A redirect to another page of the site is left out when that page doesn't exist or is what made-up names get, as when WordPress guesses an address. vein asks for each such page once with GET, and follows up to three redirects in a row. Redirects to logins, to other hosts and to addresses with a query stay.
+- A redirect that only adds a slash stays, since a folder without an index page may answer 404. It is checked as well when the application says with `X-Redirect-By` that the redirect is its own.
 - When more than 12 findings look the same, the rest are hidden.
 - `-nac` turns all of this off.
 

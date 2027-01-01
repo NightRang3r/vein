@@ -179,6 +179,9 @@ pub fn sibling_hosts(t: vein.target.Target, body: str) -> Vec<str> {
     out
 }
 
+/// Whether a link is a piece of a script that puts tags together, as in `'<img src="',b,'">'`.
+priv fn is_pieced(link: str) -> bool { ["',", ",'", "'+", "+'"].any({ c => link.contains(c) }) }
+
 /// Same-origin paths a page links to, resolved against it.
 pub fn html_links(t: vein.target.Target, p: Page) -> Vec<str> {
     let out: Vec<str> = []
@@ -186,6 +189,7 @@ pub fn html_links(t: vein.target.Target, p: Page) -> Vec<str> {
     for (name, attr) in [("a", "href"), ("link", "href"), ("script", "src"), ("img", "src"), ("form", "action"), ("iframe", "src"), ("area", "href"), ("source", "src")] {
         for tag in tags(p.body, p.lower, name) {
             let link = decode_entities(attribute(tag, attr))
+            if is_pieced(link) { continue }
             if t.resolve(p.path, link) is .Some(path) && out.len() < MAX_LINKS {
                 if seen.insert(path.clone()) { out.push(path.clone()) }
             }

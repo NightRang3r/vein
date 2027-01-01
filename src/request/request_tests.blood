@@ -32,7 +32,7 @@ test "method names" {
 test "which methods carry the body" {
     let both = Probe { methods: ["GET", "POST"], body: "x" }
     assert both.body_for("GET") == "" && both.body_for("POST") == "x" && both.writes()
-    assert Probe { methods: ["GET"], body: "x" }.body_for("GET") == "x"
+    assert Probe { methods: ["GET"], body: "x" }.body_for("GET") == "x" && Probe { methods: ["POST"], body: "x" }.body_for("GET") == ""
     assert !Probe.plain().writes()
     assert guess_type(" {\"a\":1}") == "application/json" && guess_type("a=1") == "" && guess_type("<a/>") == "application/xml"
 }

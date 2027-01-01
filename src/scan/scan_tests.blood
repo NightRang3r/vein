@@ -837,6 +837,119 @@ test "servers that drop endings are asked for the shorter address" {
     }
 }
 
+/// A redirect that the application says it sent itself.
+priv fn guessed(to: str) -> vein.http.Response {
+    let r = redirect(to)
+    r.headers.push(vein.http.Header { name: "x-redirect-by", value: "WordPress" })
+    r
+}
+
+test "redirects that lead nowhere are dropped, and their target is asked once" {
+    for adaptive in [true, false] {
+        let site = vein.http.Site {}
+            // Guessed addresses without a page, also with just the slash added.
+            .with("/1", guessed("/12/")).with("/12", guessed("/12/")).with("/1/", guessed("http://a.com/12/")).with("/x(2)", redirect("/x(2"))
+            // Folders of a server, without an index page, closed or open.
+            .with("/bare", redirect("/bare/")).with("/shut", redirect("/shut/")).with("/shut/", html(403, "no"))
+            .with("/old", redirect("/new")).with("/older", redirect("/new")).with("/new", html(200, "new things"))
+            .with("/own", guessed("/own/")).with("/own/", html(401, "who are you"))
+            // Never asked about: a login, another host or scheme and a query.
+            .with("/in", redirect("/login")).with("/out", redirect("http://b.com/gone")).with("/tls", redirect("https://a.com/gone")).with("/query", redirect("/gone?x=1"))
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.adaptive = adaptive
+            o.mutations = false
+            let e = engine(o)?
+            e.add(list(["1", "12", "1/", "x(2)", "bare", "shut", "old", "older", "own", "in", "out", "tls", "query"]))
+            e.run()
+            let there: Vec<str> = ["/bare", "/in", "/old", "/older", "/out", "/own", "/query", "/shut", "/tls"]
+            if adaptive { there.append_cloned(["/new", "/own/", "/shut/"]) }
+            there.sort()
+            assert found(e) == there
+        }
+    }
+}
+
+test "the target of a redirect costs one request" {
+    // Two control requests, four words, 20 more, two targets, and two made-up names.
+    let site = vein.http.Site {}.with("/a", redirect("/there")).with("/b", redirect("/there")).with("/there", html(200, "here")).with("/c", redirect("/gone")).with("/d", redirect("/gone"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.mutations = false
+        o.window = 4
+        let e = engine(o)?
+        e.add(list(["a", "b", "c", "d"]))
+        // Answers that stay the last ones would call for a look at the target.
+        e.add(list(numbered(20)))
+        e.run()
+        assert found(e) == ["/a", "/b", "/there"]
+        assert vein.http.Http.stats().requests == 2 + 4 + 20 + 2 + 2
+    }
+    // No request where the word list had the target before.
+    let known = vein.http.Site {}.with("/c", redirect("/gone")).with("/b", redirect("/there")).with("/there", html(200, "here"))
+    provide { vein.http.Http.Fake(move known), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.mutations = false
+        o.window = 1
+        let e = engine(o)?
+        e.add(list(["gone", "there", "c", "b"]))
+        e.add(list(numbered(20)))
+        e.run()
+        assert found(e) == ["/b", "/there"]
+        assert vein.http.Http.stats().requests == 2 + 4 + 20 + 2
+    }
+}
+
+test "a redirect to what made-up names get leads nowhere" {
+    let site = vein.http.Site { fallback: html(200, "sorry, {path} is not here") }.with("/a", redirect("/lost")).with("/b", redirect("/there")).with("/there", html(200, "a page of its own"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["a", "b"]))
+        e.run()
+        assert found(e) == ["/b", "/there"]
+    }
+}
+
+test "targets of redirects that must be left alone are not asked for" {
+    let site = vein.http.Site {}.with("/a", redirect("/secret/x")).with("/b", redirect("/user/logout"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.excluded = vein.target.Excluded.parse(["/secret"])?
+        o.keep_session = true
+        o.mutations = false
+        o.window = 4
+        let e = engine(o)?
+        e.add(list(["a", "b"]))
+        e.add(list(numbered(20)))
+        e.run()
+        assert found(e) == ["/a", "/b"]
+        assert vein.http.Http.stats().requests == 2 + 2 + 20 + 2
+    }
+}
+
+test "redirects in a row are followed, but not in circles or forever" {
+    let site = vein.http.Site {}.with("/a", redirect("/b")).with("/b", redirect("/c")).with("/round", redirect("/trip")).with("/trip", redirect("/round"))
+        .with("/r0", redirect("/r1")).with("/r1", redirect("/r2")).with("/r2", redirect("/r3")).with("/r3", redirect("/r4")).with("/r4", redirect("/r5"))
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.adaptive = false
+        let e = engine(o)?
+        e.add(list(["a", "round", "r0"]))
+        e.run()
+        assert found(e) == ["/r0", "/round"] && e.parked.is_empty() && !e.seen.contains("/r4")
+    }
+}
+
+test "a redirect whose target never answers is kept" {
+    let site = vein.http.Site {}.with("/a", redirect("/slow")).with("/slow", vein.http.Response { error: "Timeout was reached" })
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["a"]))
+        e.run()
+        assert found(e) == ["/a"] && e.stopped == ""
+    }
+}
+
 test "a path refused for the pace is asked for again" {
     let site = vein.http.Site { block_from: 3, block_to: 4, block: vein.http.Response { status: 429, body: "slow" } }.with("/admin", json(200, "in"))
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
@@ -1291,7 +1404,7 @@ test "scripts that load later are read for routes, not reported and not read twi
 test "a page in another case is the same one, and soon not asked for" {
     let site = vein.http.Site {}.page("/case", 200, "other words").page("/Case", 200, "something else that is much longer than that")
     for p in ["/a0", "/A0", "/a1", "/A1", "/a2", "/A2", "/a3", "/A3"] { site = site.with(p, html(200, "page ${p.lower()}")) }
-    site = site.with("/old", moved("/new")).with("/OLD", moved("/NEW"))
+    site = site.with("/old", moved("/new")).with("/OLD", moved("/NEW")).page("/new", 200, "the new one")
     for calibrate in [true, false] {
         provide { vein.http.Http.Fake(site.clone()), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
             let o = options()?
@@ -1300,7 +1413,7 @@ test "a page in another case is the same one, and soon not asked for" {
             let e = engine(o)?
             e.add(list(["case", "Case", "a0", "A0", "old", "OLD", "a1", "A1", "a2", "A2", "a3", "A3"]))
             e.run()
-            assert e.findings.len() == if calibrate { 7 } else { 12 }
+            assert e.findings.len() == if calibrate { 8 } else { 13 }
             assert e.profile.case_insensitive == calibrate && e.seen.contains("/A3") == !calibrate
         }
     }

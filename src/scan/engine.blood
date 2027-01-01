@@ -41,6 +41,8 @@ const MAX_BARREN: u64 = 20
 /// Names from the target's own paths that are tried in each folder.
 const MAX_OWN_NAMES: u64 = 200
 const MAX_NAME: u64 = 30
+/// Targets of redirects whose answers are kept until the scan gets there.
+const MAX_AHEAD: u64 = 20
 
 const QUIET_DIRS: [str; 17] = ["wp-includes", "images", "image", "img", "css", "js", "fonts", "font", "icons", "static", "assets", "media", "styles", "scripts", "node_modules", "_next", "_nuxt"]
 
@@ -92,7 +94,12 @@ struct Job {
     listed: bool = false
     /// Asked a second time to tell a refusal of this path from a short block.
     sure: bool = false
+    /// Asked for only to see where redirects to it end.
+    ending: bool = false
 }
+
+@derive(Copy, Eq)
+enum Verdict { Waiting, Fake, Real }
 
 /// A finding's path and shape, for spotting routes that match by prefix.
 struct Seen { path: str, shape: Shape }
@@ -169,6 +176,11 @@ pub struct Engine {
     /// From the run being resumed: hashes of finished paths, and findings already reported.
     priv done: Set<u64>
     priv known: Set<str>
+    /// Hashes of paths that got a not-found page, and targets of redirects that are there.
+    priv gone: Set<u64>
+    priv ended: Set<str>
+    /// What those targets answered, so nobody asks for them twice.
+    priv ahead: Map<str, vein.http.Response>
 }
 
 pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile, move board: vein.fingerprint.Board, lists: vein.wordlist.Options, move options: Options) -> Engine {
@@ -179,7 +191,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [], recased: 0,
         errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), left: Set.new(), later: Set.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, data: Set.new(), calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(), waiting: Map.new(), paid: Map.new(), begun: Map.new(),
-        done: Set.new(), known: Set.new(),
+        done: Set.new(), known: Set.new(), gone: Set.new(), ended: Set.new(), ahead: Map.new(),
     }
 }
 
@@ -250,6 +262,9 @@ priv fn ends_session(path: str) -> bool {
     false
 }
 
+/// Whether the user wants a path left alone, or their session would end with it.
+priv fn Engine.is_barred(e: Engine, path: str) -> bool { e.options.keep_session && ends_session(path) || e.options.excluded.covers(path) }
+
 /// The next path nobody asked for yet, with each method.
 priv fn Engine.next(mut e: Engine) -> Option<Job> {
     if e.more.pop_front() is .Some(j) { return .Some(j) }
@@ -276,7 +291,7 @@ priv fn Engine.next(mut e: Engine) -> Option<Job> {
         let path = vein.wordlist.join(b.dir, b.words[b.at], b.absolute)
         b.at += 1
         e.progress.done += 1
-        let first = e.seen.insert(e.fold(path)) && !(e.options.keep_session && ends_session(path)) && !e.options.excluded.covers(path)
+        let first = e.seen.insert(e.fold(path)) && !e.is_barred(path)
         // A folder without an index is no finding, so only asking again leads a resumed scan into it.
         let fresh = first && (b.enter || !e.done.contains(e.hash(path)))
         let job = Job { path, method: e.options.probe.methods[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops, origin: b.origin.clone(), enter: b.enter, listed: b.listed }
@@ -344,6 +359,10 @@ pub fn Engine.step(mut e: Engine) -> bool needs { vein.http.Http, vein.console.C
             continue
         }
         let .Some(job) = e.next() else { break }
+        if job.method == "GET" && e.ahead.remove(job.path) is .Some(reply) {
+            e.handle(job, reply)
+            continue
+        }
         e.send(move job)
     }
     if vein.http.Http.wait(250) is .Some(reply) {
@@ -387,8 +406,8 @@ pub fn Engine.refusal(e: Engine) -> Option<Refusal> {
 pub fn Engine.missed(e: Engine, path: str) -> bool {
     if e.watch.doubtful() || !e.watch.login().is_empty() { return false }
     let name = e.fold(path)
-    if !e.seen.contains(name) || e.done.contains(e.hash(path)) || e.open.contains(path) || e.options.excluded.covers(path) { return false }
-    !(e.options.keep_session && ends_session(path)) && !e.marks.any({ m => e.fold(m.path) == name })
+    if !e.seen.contains(name) || e.done.contains(e.hash(path)) || e.open.contains(path) || e.is_barred(path) { return false }
+    !e.marks.any({ m => e.fold(m.path) == name })
 }
 
 /// Ends the scan at the next step.
@@ -691,6 +710,7 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
     }
     if !r.ok() { e.open.push(job.path.clone()) }
     if !r.ok() { return }
+    if is_missing(r.status) && job.method == "GET" { let _ = e.gone.insert(e.hash(job.path)) }
     if !e.options.rules.candidate(r.status, job.method) {
         let _ = e.doubts(job, r)
         return
@@ -794,14 +814,14 @@ priv fn Engine.doubts(mut e: Engine, job: Job, r: vein.http.Response) -> bool {
 }
 
 /// Compares a candidate with what made-up names get, asking for some first where that's unknown.
-priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+priv fn Engine.compare(mut e: Engine, job: Job, r: vein.http.Response) -> Verdict needs { vein.http.Http, vein.console.Console, std.sys.Random } {
     let look = look_of(job.path)
     let dir = parent_of(job.path)
     let shape = shape_of(r, job.path)
     // A wildcard that covers a parent directory usually covers this one: no need to ask again.
     let up = dir.clone()
     while true {
-        if e.baselines.lookup("${job.method} $up$look") is .Some(b) && b.waiting == 0 && b.covers(shape) { return }
+        if e.baselines.lookup("${job.method} $up$look") is .Some(b) && b.waiting == 0 && b.covers(shape) { return .Fake }
         if up == "/" || up.is_empty() { break }
         up = parent_of(up)
     }
@@ -812,11 +832,11 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         let key = "${job.method} $from$l"
         if e.baselines.lookup(key) is .Some(b) {
             if b.waiting == 0 {
-                if b.covers(shape) { return }
+                if b.covers(shape) { return .Fake }
                 continue
             }
             e.park(key, job, r)
-            return
+            return .Waiting
         }
         e.baselines.insert(key.clone(), Baseline { waiting: 2 })
         e.park(key, job, r)
@@ -826,16 +846,79 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         for name in names {
             e.send(Job { path: "$from${l.replace("*", name)}", method: job.method.clone(), source: "", depth: 0, hops: 0, key: key.clone() })
         }
+        return .Waiting
+    }
+    .Real
+}
+
+priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    let verdict = e.compare(job, r)
+    if verdict == .Waiting { return }
+    if job.ending {
+        let end = if verdict == .Real { e.end_of(job, r) } else { verdict }
+        if end != .Waiting { e.conclude(job, r, end == .Real) }
+        return
+    }
+    if verdict == .Fake {
+        if job.method == "GET" { let _ = e.gone.insert(e.hash(job.path)) }
         return
     }
     if e.doubts(job, r) { return }
+    let shape = shape_of(r, job.path)
     // Many routes ignore the method. The same answer again is no news.
     if e.options.probe.methods.len() > 1 && e.accepted.any({ s => s.path == job.path && alike(shape, s.shape) }) { return }
     if e.known_in_other_case(job.path, shape) { return }
     // The folder itself was found, which says more.
     if is_dir_redirect(job.path, e.location(job.path, r)) && e.accepted.any({ s => s.path == "${job.path}/" }) { return }
+    if e.end_of(job, r) != .Real { return }
     e.accepted.push(Seen { path: job.path.clone(), shape })
     e.accept(job, r)
+}
+
+/// The page on this origin that a redirect leads to, where it may not exist. Empty for a login, and
+/// for the slash that a server adds to its folders: one without an index page may answer 404. An
+/// application that guesses addresses adds it as well, but names itself in `X-Redirect-By`.
+priv fn Engine.doubtful_end(e: Engine, job: Job, r: vein.http.Response) -> str {
+    let raw = r.header("location")
+    if r.status < 300 || r.status >= 400 || raw.contains("?") || !e.login_of(job.path, r).is_empty() { return "" }
+    let .Some(hop) = e.target.redirect(job.path, raw) else { return "" }
+    let to = hop.path.clone()
+    if hop.target.origin() != e.target.origin() || to == job.path || to == "/" || to == e.target.base { return "" }
+    if is_dir_redirect(job.path, to) && r.header("x-redirect-by").is_empty() { return "" }
+    if e.is_barred(to) { "" } else { to }
+}
+
+/// Whether a redirect leads to a page, asking for that once if nobody did. The page may redirect in
+/// turn, but never waits for one that is already waited for, since that could be itself.
+priv fn Engine.end_of(mut e: Engine, job: Job, r: vein.http.Response) -> Verdict needs { vein.http.Http, vein.console.Console } {
+    let to = e.doubtful_end(job, r)
+    if to.is_empty() || e.ended.contains(to) || e.accepted.any({ s => s.path == to }) { return .Real }
+    if e.gone.contains(e.hash(to)) {
+        vein.console.verbose("${e.target.at(job.path)} redirects to $to, which doesn't exist")
+        return .Fake
+    }
+    let key = "GET > $to"
+    let asked = e.parked.contains(key)
+    if job.ending && (asked || job.hops >= MAX_HOPS) { return .Real }
+    e.park(key, job, r)
+    if !asked { e.send(Job { path: to, method: "GET", source: "", depth: 0, hops: if job.ending { job.hops + 1 } else { 0 }, key, ending: true }) }
+    .Waiting
+}
+
+/// Takes the answer of a page that redirects lead to. Only a not-found page speaks against it, or what
+/// made-up names get.
+priv fn Engine.ended_at(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    let plain = r.ok() && r.status < 400 && e.login_of(job.path, r).is_empty()
+    if plain { e.judge(job, r) } else { e.conclude(job, r, !is_missing(r.status)) }
+}
+
+priv fn Engine.conclude(mut e: Engine, job: Job, r: vein.http.Response, real: bool) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    if real { let _ = e.ended.insert(job.path.clone()) } else { let _ = e.gone.insert(e.hash(job.path)) }
+    if real && r.ok() && !e.seen.contains(e.fold(job.path)) {
+        if e.ahead.len() >= MAX_AHEAD { e.ahead = Map.new() }
+        e.ahead.insert(job.path.clone(), r.clone())
+    }
+    for p in e.parked.remove(job.key) ?? [] { e.judge(p.job, p.reply) }
 }
 
 /// Folds the names that were taken before it was known that paths ignore case.
@@ -864,6 +947,10 @@ priv fn Engine.park(mut e: Engine, key: str, job: Job, r: vein.http.Response) {
 }
 
 priv fn Engine.calibrated(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
+    if job.ending {
+        e.ended_at(job, r)
+        return
+    }
     let answered = r.ok() && (r.status != 429 || e.options.rules.candidate(429, job.method))
     // Without an answer to compare with, every soft 404 would look real.
     if !answered && r.error != vein.http.EXCLUDED && job.tries < MAX_TRIES {
@@ -882,6 +969,8 @@ priv fn Engine.calibrated(mut e: Engine, job: Job, r: vein.http.Response) needs 
     let waiting = e.parked.remove(job.key) ?? []
     for p in waiting { e.judge(p.job, p.reply) }
 }
+
+priv fn is_missing(status: u64) -> bool { status == 404 || status == 410 }
 
 priv fn is_dir_redirect(path: str, location: str) -> bool { location == "$path/" }
 

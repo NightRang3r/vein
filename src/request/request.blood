@@ -14,7 +14,7 @@ pub fn Probe.plain() -> Probe { Probe { methods: ["GET"] } }
 
 /// GET and HEAD go without the body, unless GET is all there is.
 pub fn Probe.body_for(p: Probe, method: str) -> str {
-    if method == "HEAD" || (method == "GET" && p.methods.len() > 1) { "" } else { p.body.clone() }
+    if method == "HEAD" || (method == "GET" && p.methods != ["GET"]) { "" } else { p.body.clone() }
 }
 
 /// Whether any request may be refused for what its body says.

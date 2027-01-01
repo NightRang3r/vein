@@ -49,6 +49,12 @@ test "page extraction" {
     assert html_links(t, p) == ["/about", "/wp-includes/js/jquery-3.7.1.js"]
 }
 
+test "tags that a script puts together are no links" {
+    let t = vein.target.parse("https://a.com")?
+    let got = html_links(t, Page.from(vein.http.Response { body: "x='<a href=\"/real\">'+[' src=\"',b,'\"'],'<img src=\"'+b+'\">','<a href=\"/u/'+id+'\">';<a href=\"/men's\">" }, "/js/x.js"))
+    assert got == ["/real", "/men's"]
+}
+
 test "script paths skip noise" {
     let t = vein.target.parse("https://a.com")?
     let got = script_paths(t, "fetch(\"/api/v1/users?id=1\"),x='//cdn.x/y',r=\"api/login\",re='/a[b]/',t=`/x/$${1}`,h='/',m='text/html',it's \"/late\"")

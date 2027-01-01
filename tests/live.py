@@ -770,7 +770,7 @@ def wrong_lengths(vein):
     """a wrong Content-Length spoils only its own request, which is tried again"""
     once = iter([reply("half", length=400)])
     with Site({
-        **planted("before", "after"),
+        **planted("before", "after", "last-header"),
         "/cut": lambda r: reply("half", 200, "Connection: close", length=400),
         "/cut-once": lambda r: next(once, reply("whole " * 50)),
         "/more": reply("12345 and more than announced", 200, "Connection: close", length=5),
@@ -785,7 +785,7 @@ def wrong_lengths(vein):
 @case
 def no_answer(vein):
     """a connection closed without an answer doesn't stop the scan"""
-    with Site({**planted("before", "after"), "/drop": lambda r: None}) as site:
+    with Site({**planted("before", "after", "last-header"), "/drop": lambda r: None}) as site:
         got = vein.run("-u", site.url, *vein.plain(["before", "drop", "after", *misses(40)]))
         same(got.paths, {"/before", "/after"}, "findings")
         check(site.asked("/drop"), "/drop was never requested")
@@ -826,7 +826,7 @@ def many_headers(vein):
     """an answer with a thousand headers is read to the last one"""
     many = [f"X-Filler-{i}: {i:030}" for i in range(1000)]
     with Site({
-        **planted("before", "after"),
+        **planted("before", "after", "last-header"),
         "/many": reply("", 302, *many, "Location: /last-header"),
         # More than libcurl takes.
         "/flood": reply("flood", 200, *many * 10),
@@ -1074,6 +1074,21 @@ def redirects_on_the_host(vein):
         got = vein.run("-u", site.url, "-rl", 0, *vein.words(["old", "app/inside", *misses(20)]))
         check({"/old", "/new-place", "/app/inside"} <= set(got.paths), f"findings: {got.paths}")
         same((got.row("/old")["status_code"], got.row("/old")["location"]), (301, "/new-place"), "redirect")
+
+
+@case
+def redirects_to_nowhere(vein):
+    """a redirect to a missing page is no finding, a folder without an index page is one"""
+    guess = reply("", 301, "Location: /12/", "X-Redirect-By: WordPress")
+    there = {**planted("new-place"), "/1": guess, "/12": guess, "/x(2)": reply("", 301, "Location: /x(2"), "/folder": reply("", 301, "Location: /folder/"),
+             "/old": reply("", 301, "Location: /new-place"), "/older": reply("", 301, "Location: /new-place"), "/left": reply("", 301, "Location: /secret/page")}
+    for flags in ([], ["-na"], ["-x", "POST", "-body", "a=1"]):
+        with Site(there) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-nfp", "-ep", "/secret", *flags, *vein.words(["1", "12", "x(2)", "folder", "old", "older", "left", *misses(20)]))
+            same(set(got.paths) - {"/new-place"}, {"/folder", "/old", "/older", "/left"}, "findings")
+            same([(r.method, r.body) for r in site.asked("/12/")], [("GET", b"")], "requests for a missing target")
+            same(len(site.asked("/new-place", "GET")), 1, "requests for a target")
+            same(site.asked("/secret/page"), [], "requests for an excluded target")
 
 
 @case
