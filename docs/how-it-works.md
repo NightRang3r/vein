@@ -9,7 +9,7 @@ vein works in three steps: it finds out what the target runs, chooses paths that
 | Level | Looks at |
 |---|---|
 | 1, passive | headers, cookies, HTML, script names, names on the certificate |
-| 2, active | favicon hash, error pages, `OPTIONS`, `robots.txt`, sitemaps, and product-specific probes, which must differ from the site's not-found page |
+| 2, active | favicon hash, error pages, `OPTIONS`, `robots.txt`, sitemaps (also up to 10 more that `robots.txt` or a sitemap index names), and product-specific probes, which must differ from the site's not-found page |
 | 3, behaviour (default) | whether `x.php` is refused differently from `x.aspx`, whether paths ignore case, and which endpoints linked scripts mention |
 
 vein's own signatures for 121 technologies and Wappalyzer's for about 7,700 run side by side. Independent evidence adds up to a confidence, and technologies from 50% up count. `-v` shows the evidence, and `-t` adds a technology you already know.
@@ -48,7 +48,8 @@ Many sites answer "200 OK" to anything. So whatever looks like a hit is compared
 Hits are read again, and add to the scan:
 
 - links and script endpoints are followed
-- API descriptions are read for the paths they list
+- OpenAPI and Swagger descriptions, in JSON or YAML, are read for the paths they list
+- source maps are read for the routes in the site's original code. They are often larger than the 1 MiB vein reads of a response, and `-rsr` raises that
 - words a page uses are tried as paths
 - backup names are tried next to files, like `config.php.bak` and `config_old.php`
 - a newly recognized technology adds its lists, also in the folder where it was found

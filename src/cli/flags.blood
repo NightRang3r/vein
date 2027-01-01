@@ -77,7 +77,7 @@ pub fn groups() -> Vec<Group> {
         ] },
         Group { title: "AI", flags: [
             flag("ai", "ai", .Switch, "generate extra paths for the fingerprinted target using an ai provider"),
-            flag("aip", "ai-provider", .Text, "ai provider to use (anthropic, openai, deepseek, kimi, zai) (default first one with a key)"),
+            flag("aip", "ai-provider", .Text, "ai provider to use (anthropic, openai, deepseek, kimi, zai, custom) (default first one with a key)"),
             flag("aim", "ai-model", .Text, "ai model to use (default depends on the provider)"),
             flag("aiu", "ai-url", .Text, "base url of an openai-compatible api to use with the selected provider"),
             number("aic", "ai-count", "number of paths to ask for in every round", "150"),

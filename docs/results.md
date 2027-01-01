@@ -26,6 +26,7 @@ The last part names the list, or one of these:
 | `derived` | A variant of something it mentions |
 | `linked` | A page or script found during the scan links to it |
 | `openapi` | An API description lists it |
+| `sourcemap` | The original code in a source map names it |
 | `listing` | A directory listing shows it |
 | `backup-of` | A copy next to something that exists |
 | `host`, `words` | Made from the host name, or from words on its pages |

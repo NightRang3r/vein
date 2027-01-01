@@ -20,7 +20,7 @@ It is written in [Blood](https://blood-lang.org), with flags that feel familiar 
 ## What it does
 
 - **Fits the target.** About 7,700 technologies are recognized, and each finding can add more.
-- **Listens to the target.** Links, scripts, `robots.txt`, sitemaps and API descriptions come before any list.
+- **Listens to the target.** Links, scripts, `robots.txt`, sitemaps, source maps and API descriptions come before any list.
 - **Tells real from fake.** Every hit is compared with made-up names, so pages that answer "200 OK" to anything stay out.
 - **Notices blocks.** It pauses, slows down, and asks again for what a block swallowed.
 - **Never starts over.** Progress is saved while it runs, and `-resume` continues after Ctrl+C or a crash.

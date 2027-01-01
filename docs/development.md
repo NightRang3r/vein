@@ -4,6 +4,7 @@
 blood pkg fetch
 blood check && blood test
 blood build -o bin/vein
+python3 tests/docs.py bin/vein    # options.md matches -h, and links work
 ```
 
 Each folder under `src/` is one feature with its types, logic, data and tests.
