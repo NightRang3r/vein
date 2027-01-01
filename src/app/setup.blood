@@ -186,20 +186,20 @@ pub fn show_providers() needs { std.sys.Env, std.sys.Fs, vein.console.Console } 
     let saved = saved_keys()?
     for p in vein.ai.providers() {
         let ready = !vein.ai.key_for(p, saved).is_empty()
-        let state = if ready { vein.console.Console.paint(vein.console.GREEN, "configured") } else { vein.console.Console.paint(vein.console.YELLOW, "no key") }
-        vein.console.Console.result("${p.id} [${vein.console.Console.paint(vein.console.CYAN, p.model)}] [$state] [${std.text.join(p.env, ", ")}]")
+        let state = if ready { vein.console.Console.paint(vein.console.BLOOD, "configured") } else { vein.console.Console.paint(vein.console.ASH, "no key") }
+        vein.console.Console.result("${p.id} [${vein.console.Console.paint(vein.console.BONE, p.model)}] [$state] [${std.text.join(p.env, ", ")}]")
     }
 }
 
 pub fn show_lists(dir: str) needs { vein.console.Console, std.sys.Fs } {
     for e in vein.wordlist.catalog() {
         let count = vein.wordlist.split_builtin(e.text).len()
-        vein.console.Console.result("${e.name} [${vein.console.Console.paint(vein.console.MAGENTA, "$count")}] [${vein.console.Console.paint(vein.console.CYAN, e.about)}]")
+        vein.console.Console.result("${e.name} [${vein.console.Console.paint(vein.console.ASH, "$count")}] [${vein.console.Console.paint(vein.console.BONE, e.about)}]")
     }
     for f in vein.library.read(dir).files {
         let here = std.sys.Fs.exists(vein.library.list_path(dir, f.path)) ?? false
-        let state = if here { vein.console.Console.paint(vein.console.GREEN, "installed") } else { vein.console.Console.paint(vein.console.YELLOW, "on demand") }
-        vein.console.Console.result("seclists/${f.path} [${vein.console.Console.paint(vein.console.MAGENTA, "${f.size / 1024 + 1}KB")}] [$state]")
+        let state = if here { vein.console.Console.paint(vein.console.BLOOD, "installed") } else { vein.console.Console.paint(vein.console.ASH, "on demand") }
+        vein.console.Console.result("seclists/${f.path} [${vein.console.Console.paint(vein.console.ASH, "${f.size / 1024 + 1}KB")}] [$state]")
     }
 }
 
@@ -226,11 +226,11 @@ pub fn signatures(files: Vec<str>) -> Vec<vein.fingerprint.Signature> needs { st
 
 pub fn show_techs(all: Vec<vein.fingerprint.Signature>, more: vein.wappalyzer.Engine) needs { vein.console.Console } {
     for s in all {
-        vein.console.Console.result("${s.id} [${vein.console.Console.paint(vein.console.MAGENTA, s.category)}] [${vein.console.Console.paint(vein.console.CYAN, s.name)}]")
+        vein.console.Console.result("${s.id} [${vein.console.Console.paint(vein.console.ASH, s.category)}] [${vein.console.Console.paint(vein.console.BONE, s.name)}]")
     }
     for a in more.apps {
         let id = vein.wappalyzer.id_of(a.name)
         if all.any({ s => s.id == id }) { continue }
-        vein.console.Console.result("$id [${vein.console.Console.paint(vein.console.MAGENTA, a.category)}] [${vein.console.Console.paint(vein.console.CYAN, a.name)}]")
+        vein.console.Console.result("$id [${vein.console.Console.paint(vein.console.ASH, a.category)}] [${vein.console.Console.paint(vein.console.BONE, a.name)}]")
     }
 }

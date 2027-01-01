@@ -13,18 +13,32 @@ pub struct Config {
     pub color: bool = true
     /// Colors in log labels, which go to stderr.
     pub log_color: bool = true
+    /// Whether the terminal shows any color, rather than its own sixteen.
+    pub rich: bool = false
 }
 
-pub const RED: str = "31"
-pub const GREEN: str = "32"
-pub const YELLOW: str = "33"
-pub const BLUE: str = "34"
-pub const MAGENTA: str = "35"
-pub const CYAN: str = "36"
-pub const BOLD: str = "1"
-pub const DIM: str = "2"
-pub const BRIGHT_GREEN: str = "92"
-pub const BRIGHT_BLUE: str = "94"
+/// vein's colors, as the nearest of the sixteen every terminal has. `shade` knows the exact ones.
+pub const BLOOD: str = "31"
+/// Dark text on blood, for what matters most.
+pub const STAMP: str = "7;31"
+pub const ROSE: str = "95"
+pub const SAND: str = "33"
+pub const PLUM: str = "35"
+pub const ASH: str = "90"
+/// The terminal's own text color, so it is readable on light backgrounds as well.
+pub const BONE: str = "1"
+
+priv fn shade(code: str) -> str {
+    match code {
+        "31" => "38;2;220;31;58",
+        "7;31" => "1;38;2;10;10;10;48;2;220;31;58",
+        "95" => "38;2;240;106;134",
+        "33" => "38;2;214;158;62",
+        "35" => "38;2;168;128;192",
+        "90" => "38;2;138;138;138",
+        _ => code.clone(),
+    }
+}
 
 pub shareable service Console {
     fn log(level: Level, text: str);
@@ -58,19 +72,22 @@ pub fn printable(text: str, max: u64) -> str {
     out.trim()
 }
 
-priv fn paint_if(on: bool, code: str, text: str) -> str {
-    if on { "\u{1b}[${code}m$text\u{1b}[0m" } else { text.clone() }
+priv fn paint_if(on: bool, rich: bool, code: str, text: str) -> str {
+    if on { "\u{1b}[${if rich { shade(code) } else { code }}m$text\u{1b}[0m" } else { text.clone() }
 }
+
+/// Paints text for stderr.
+pub fn Config.paint(c: Config, code: str, text: str) -> str { paint_if(c.log_color, c.rich, code, text) }
 
 pub layer Console.Live(config: Config): Console needs { std.sys.Stdio } {
     fn log(level: Level, text: str) {
         let (label, color): (str, str) = match level {
-            .Info => ("INF", BLUE),
-            .Warn => ("WRN", YELLOW),
-            .Error => ("ERR", RED),
-            .Fatal => ("FTL", RED),
-            .Verbose => ("VER", BLUE),
-            .Debug => ("DBG", MAGENTA),
+            .Info => ("INF", ASH),
+            .Warn => ("WRN", SAND),
+            .Error => ("ERR", BLOOD),
+            .Fatal => ("FTL", STAMP),
+            .Verbose => ("VER", PLUM),
+            .Debug => ("DBG", PLUM),
         }
         let shown = match level {
             .Info | .Warn => !config.silent,
@@ -78,7 +95,7 @@ pub layer Console.Live(config: Config): Console needs { std.sys.Stdio } {
             .Verbose => (config.verbose || config.debug) && !config.silent,
             .Debug => config.debug && !config.silent,
         }
-        if shown { std.sys.Stdio.eprintln("[${paint_if(config.log_color, color, label)}] $text") }
+        if shown { std.sys.Stdio.eprintln("[${config.paint(color, label)}] $text") }
     }
 
     fn result(line: str) {
@@ -89,7 +106,7 @@ pub layer Console.Live(config: Config): Console needs { std.sys.Stdio } {
         if !config.silent { std.sys.Stdio.eprintln(text) }
     }
 
-    fn paint(code: str, text: str) -> str { paint_if(config.color, code, text) }
+    fn paint(code: str, text: str) -> str { paint_if(config.color, config.rich, code, text) }
 }
 
 /// Puts the target's name in front of log lines when several are scanned at once.
@@ -100,6 +117,7 @@ pub layer Console.Tagged(move tag: str): Console needs { Console } {
     fn paint(code: str, text: str) -> str { Console.paint(code, text) }
 }
 
+/// What can be read stands out most.
 pub fn status_color(status: u64) -> str {
-    if status >= 500 { RED } else if status >= 400 { MAGENTA } else if status >= 300 { YELLOW } else { GREEN }
+    if status >= 500 { PLUM } else if status >= 400 { SAND } else if status >= 300 { ROSE } else { STAMP }
 }

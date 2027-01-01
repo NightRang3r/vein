@@ -247,16 +247,17 @@ priv fn names_of(f: Flag) -> str {
     if f.short == f.long { "-${f.long}$kind" } else { "-${f.short}, -${f.long}$kind" }
 }
 
-pub fn usage() -> str {
+/// The help text. `paint` takes a color and a text.
+pub fn usage(paint: (str, str) -> str) -> str {
     let out = "Vein is a context-aware content discovery tool that fingerprints a target\nand picks the wordlists that match it.\n\nUsage:\n  vein [flags]\n\nFlags:\n"
     for g in groups() {
-        out.push("${g.title}:\n")
+        out.push("${paint(vein.console.BLOOD, g.title)}:\n")
         let width: u64 = 0
         for f in g.flags { width = std.num.max(width, names_of(f).len()) }
         for f in g.flags {
             let names = names_of(f)
             let default = if f.default.is_empty() { "" } else { " (default ${f.default})" }
-            out.push("   $names${std.text.repeat(" ", width - names.len() + 2)}${f.help}$default\n")
+            out.push("   ${paint(vein.console.BONE, names)}${std.text.repeat(" ", width - names.len() + 2)}${f.help}$default\n")
         }
         out.push("\n")
     }

@@ -76,13 +76,13 @@ priv fn csv(r: Row) -> str {
 priv fn line(f: vein.scan.Finding, paint: (str, str) -> str) -> str {
     let out = vein.console.printable(f.url, 2000)
     let parts: Vec<(str, str)> = [
-        (vein.console.BRIGHT_BLUE, if f.method == "GET" { "" } else { f.method.clone() }),
+        (vein.console.BLOOD, if f.method == "GET" { "" } else { f.method.clone() }),
         (vein.console.status_color(f.status), "${f.status}"),
-        (vein.console.MAGENTA, "${f.length}"),
-        (vein.console.MAGENTA, f.content_type.clone()),
-        (vein.console.CYAN, f.title.clone()),
-        (vein.console.MAGENTA, f.location.clone()),
-        (vein.console.BRIGHT_GREEN, f.source.clone()),
+        (vein.console.ASH, "${f.length}"),
+        (vein.console.ASH, f.content_type.clone()),
+        (vein.console.BONE, f.title.clone()),
+        (vein.console.ROSE, f.location.clone()),
+        (vein.console.BLOOD, f.source.clone()),
     ]
     for p in parts {
         let text = vein.console.printable(p.1, 100)
@@ -155,11 +155,11 @@ pub fn profile_line(t: vein.target.Target, p: vein.fingerprint.Profile) -> str n
     let techs = [x.label() for x in p.techs]
     let parts: Vec<(str, str)> = [
         (vein.console.status_color(p.status), "${p.status}"),
-        (vein.console.MAGENTA, "${p.length}"),
-        (vein.console.CYAN, p.title.clone()),
-        (vein.console.CYAN, p.server.clone()),
-        (vein.console.BRIGHT_BLUE, p.ip.clone()),
-        (vein.console.MAGENTA, std.text.join(techs, ",")),
+        (vein.console.ASH, "${p.length}"),
+        (vein.console.BONE, p.title.clone()),
+        (vein.console.ASH, p.server.clone()),
+        (vein.console.ASH, p.ip.clone()),
+        (vein.console.BLOOD, std.text.join(techs, ",")),
     ]
     let out = t.root()
     for x in parts {

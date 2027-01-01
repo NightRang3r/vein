@@ -41,5 +41,5 @@ test "flag names are unique" {
             }
         }
     }
-    assert usage().contains("-mc, -match-code string")
+    assert usage({ _, text => text.clone() }).contains("-mc, -match-code string")
 }

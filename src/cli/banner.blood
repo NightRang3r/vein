@@ -2,12 +2,13 @@ namespace vein.cli
 
 pub const VERSION: str = "v0.1.1"
 
-pub fn banner() -> str {
+/// The logo in half blocks, a V that holds a drop. `paint` takes a color and a text.
+pub fn banner(paint: (str, str) -> str) -> str {
     let art = r"
-              _
- _   _____  (_)___
-| | / / _ \/ / __ \
-| |/ /  __/ / / / /
-|___/\___/_/_/ /_/   "
-    "$art$VERSION\n\n\t\tcontext-aware content discovery\n"
+  ███   ▄   ███  ████████  ███  ███▄  ███
+   ███ ███ ███   ███       ███  ████▄ ███
+    ███ ▀ ███    ██████    ███  ███▀█▄███
+     ███ ███     ███       ███  ███ ▀████
+      █████      ████████  ███  ███  ▀███"
+    "${paint(vein.console.BLOOD, art)}\n\n  ${paint(vein.console.STAMP, " $VERSION ")} ${paint(vein.console.ASH, "finds the hidden paths of a website")}\n"
 }

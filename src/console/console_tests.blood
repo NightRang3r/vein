@@ -19,3 +19,9 @@ test "printable strips terminal escapes and truncates" {
     assert printable("a\u{1b}[31mb\nc", 80) == "a [31mb c"
     assert printable("abcdef", 3) == "abc..."
 }
+
+test "colors fall back to the sixteen every terminal has" {
+    assert Config {}.paint(BLOOD, "x") == "\u{1b}[31mx\u{1b}[0m"
+    assert Config { rich: true }.paint(BLOOD, "x") == "\u{1b}[38;2;220;31;58mx\u{1b}[0m"
+    assert Config { rich: true, log_color: false }.paint(BLOOD, "x") == "x"
+}

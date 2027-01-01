@@ -109,6 +109,7 @@ pub fn run(args: Vec<str>) -> u8 needs {
     let config = vein.console.Config {
         silent: o.silent, verbose: o.verbose, debug: o.debug,
         color: color && std.sys.Stdio.is_tty(1), log_color: color && std.sys.Stdio.is_tty(2),
+        rich: ["truecolor", "24bit"].any({ kind => kind == (std.sys.Env.var_non_empty("COLORTERM") ?? "") }),
     }
     provide { vein.console.Console.Live(config), vein.stop.Stop.Live } {
         if !wrong.is_empty() {
@@ -116,10 +117,10 @@ pub fn run(args: Vec<str>) -> u8 needs {
             return 2
         }
         if o.help {
-            vein.console.Console.result(vein.cli.usage())
+            vein.console.Console.result(vein.cli.usage({ code, text => vein.console.Console.paint(code, text) }))
             return 0
         }
-        vein.console.Console.note(vein.cli.banner())
+        vein.console.Console.note(vein.cli.banner({ code, text => config.paint(code, text) }))
         if o.version {
             vein.console.info("Current Version: ${vein.cli.VERSION}")
             return 0
