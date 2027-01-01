@@ -1,0 +1,271 @@
+/// Reading which methods a target names for its paths, in forms, scripts and API descriptions. Many
+/// frameworks answer GET for a route that only takes POST as if there were nothing.
+namespace vein.fingerprint
+
+/// An endpoint that is named with a method that can change data, so nobody asked it.
+pub struct Call {
+    pub method: str
+    /// As it was named, like `/pets/{id}`.
+    pub path: str
+    /// The same as a path that can be asked for: `/pets/1`.
+    pub ask: str
+    /// The page, script or description that names it.
+    pub by: str
+    /// Another host of the same domain that it's on, empty for the target's own.
+    pub host: str = ""
+}
+
+pub const MAX_CALLS: u64 = 500
+/// How much of a call's arguments is read.
+const MAX_ARGUMENTS: u64 = 1000
+
+/// A method that can change data in upper case, empty for anything else.
+priv fn writing(name: str) -> str {
+    let m = if name.len() <= 6 { name.upper() } else { "" }
+    if ["POST", "PUT", "PATCH", "DELETE"].any({ w => w == m }) { m } else { "" }
+}
+
+/// A path whose placeholders are safe to print. What isn't a plain name becomes `{}`.
+priv fn readable(path: str) -> str {
+    let parts = path.split("{")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let name = vein.text.before(parts[i], "}")
+        let plain = name.len() <= 40 && !std.bytes.of_str(name).any({ b => !(std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.') })
+        out.push("{${if plain { name } else { "" }}}${vein.text.after(parts[i], "}")}")
+    }
+    out
+}
+
+/// `path` may have placeholders. `.None` when it leads away from the target.
+priv fn call_to(t: vein.target.Target, by: str, method: str, path: str) -> Option<Call> {
+    let .Some(ask) = t.resolve("/", fill(path)) else { return .None }
+    let named = readable(path)
+    // They differ where dots or a query were resolved.
+    .Some(Call { method: method.clone(), path: if fill(named) == ask { named } else { ask.clone() }, ask, by: by.clone() })
+}
+
+priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
+
+/// The index of the quote that closes the one at `at`, or `to` when there is none before it.
+priv fn closing(body: str, at: u64, to: u64) -> u64 {
+    let q = body.byte(at)
+    let i = at + 1
+    while i < to && body.byte(i) != q && body.byte(i) != '\n' { i += if body.byte(i) == '\\' { 2 } else { 1 } }
+    if i < to && body.byte(i) == q { i } else { to }
+}
+
+priv fn is_name_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '$' }
+
+priv fn skip_space(body: str, at: u64) -> u64 { body.skip_bytes(std.num.min(at, body.len()), { b => std.text.is_ascii_space(b) }) }
+
+/// The last part of `a.b.id`, as a placeholder.
+priv fn placeholder(expression: str) -> str { "{${vein.text.tail(expression, if expression.contains(".") { (expression.rfind(".") ?? 0) + 1 } else { 0 })}}" }
+
+/// The text at `from`, put together from strings, templates and variables: `"/users/" + u.id` is
+/// `/users/{id}`. Stops at whatever else comes.
+priv fn joined(body: str, from: u64) -> str {
+    let out = ""
+    let i = skip_space(body, from)
+    for _ in 0u64..8 {
+        if i >= body.len() || out.len() > 300 { return out }
+        if is_quote(body.byte(i)) {
+            let end = closing(body, i, std.num.min(body.len(), i + 300))
+            if end >= body.len() || body.byte(end) != body.byte(i) { return out }
+            let parts = vein.text.slice(body, i + 1, end).split(if body.byte(i) == '`' { "$${" } else { "\0" })
+            out.push(parts[0])
+            for n in 1..parts.len() { out.push("${placeholder(vein.text.before(parts[n], "}"))}${vein.text.after(parts[n], "}")}") }
+            i = end + 1
+        } else {
+            let end = body.skip_bytes(i, { b => is_name_byte(b) || b == '.' })
+            // Behind anything but a slash it's likely a query.
+            if end == i || end - i > 100 || !(out.is_empty() || out.ends_with("/")) { return out }
+            out.push(placeholder(vein.text.slice(body, i, end)))
+            i = end
+        }
+        i = skip_space(body, i)
+        if i >= body.len() || body.byte(i) != '+' { return out }
+        i = skip_space(body, i + 1)
+    }
+    out
+}
+
+/// A quoted method at `from`.
+priv fn quoted_method(body: str, from: u64) -> str {
+    let i = skip_space(body, from)
+    if i >= body.len() || !is_quote(body.byte(i)) { return "" }
+    let end = closing(body, i, std.num.min(body.len(), i + 9))
+    if end < body.len() && body.byte(end) == body.byte(i) { writing(vein.text.slice(body, i + 1, end)) } else { "" }
+}
+
+/// The address and method of a call like `fetch("/x", {method: "POST"})` or `ajax({url: "/x", type:
+/// "POST"})`, whose arguments start at `from`. Takes what it reads from `budget`.
+priv fn arguments(body: str, from: u64, jquery: bool, mut budget: u64) -> (str, str) {
+    let (path, method) = (joined(body, from), "")
+    let to = std.num.min(body.len(), from + std.num.min(budget, MAX_ARGUMENTS))
+    let depth: u64 = 1
+    // The word after a `{` or `,`, which is a key if a colon follows.
+    let word = ""
+    let first = true
+    let i = from
+    while i < to && depth > 0 && (path.is_empty() || method.is_empty()) {
+        let b = body.byte(i)
+        let start = i
+        i += 1
+        if is_quote(b) {
+            let end = closing(body, start, to)
+            if end < to {
+                word = if first && depth == 2 && end - start < 10 { vein.text.slice(body, start + 1, end) } else { "" }
+                i = end + 1
+            }
+            first = false
+        } else if is_name_byte(b) {
+            while i < to && is_name_byte(body.byte(i)) { i += 1 }
+            word = if first && depth == 2 && i - start < 10 { vein.text.slice(body, start, i) } else { "" }
+            first = false
+        } else if b == ':' {
+            if depth == 2 && word == "url" { path = joined(body, i) }
+            if depth == 2 && (word == "method" || jquery && word == "type") { method = quoted_method(body, i) }
+            word = ""
+        } else if !std.text.is_ascii_space(b) {
+            if b == '{' || b == '[' || b == '(' { depth += 1 }
+            if b == '}' || b == ']' || b == ')' { depth -= 1 }
+            first = b == '{' || b == ','
+            word = ""
+        }
+    }
+    budget -= std.num.min(budget, i - from)
+    (path, method)
+}
+
+/// The name that ends at `end`, as far as it's short.
+priv fn name_before(body: str, end: u64) -> str {
+    let i = end
+    while i > 0 && end - i < 12 && is_name_byte(body.byte(i - 1)) { i -= 1 }
+    vein.text.slice(body, i, end)
+}
+
+/// Where a script's calls go: a host, empty for the target's own, and a folder.
+@derive(Eq)
+priv struct Base { host: str, path: str }
+
+/// The host in a full address, and what follows it. Empty for the target's own.
+priv fn host_of(t: vein.target.Target, address: str) -> (str, str) {
+    let rest = vein.text.after(address, "://")
+    let host = vein.text.before(rest, "/")
+    (if host.lower() == t.host { "" } else { host.lower() }, vein.text.tail(rest, host.len()))
+}
+
+/// A call as it stands in a script.
+priv struct Written {
+    method: str
+    host: str
+    path: str
+    /// Whether it goes through a client that may put a folder in front.
+    client: bool
+}
+
+/// Takes the address apart, dropping what isn't a path on the target.
+priv fn written(t: vein.target.Target, method: str, address: str, client: bool) -> Option<Written> {
+    let path = address.clone()
+    let host = ""
+    let may = client
+    if path.contains("://") {
+        let (named, rest) = host_of(t, path)
+        host = named
+        path = rest
+        may = false
+    } else if path.starts_with("{") {
+        // A variable in front holds the host, the folder or both.
+        path = vein.text.after(path, "}")
+        may = true
+        if !path.starts_with("/") { return .None }
+    }
+    path = vein.text.before(vein.text.before(path, "?"), "#")
+    if !path.starts_with("/") {
+        if !path.contains("/") { return .None }
+        path = "/$path"
+    }
+    if !looks_like_path(fill(path)) || is_asset(path) { return .None }
+    .Some(Written { method: method.clone(), host, path, client: may })
+}
+
+/// The endpoints a script calls with a method that can change data. Looks at each opening bracket
+/// for a call it knows, since a stray quote in a regex would mislead anything that keeps track.
+pub fn script_calls(t: vein.target.Target, by: str, body: str) -> Vec<Call> {
+    let found: Vec<Written> = []
+    let bases: Vec<Base> = []
+    // Whether all calls surely go below the folder.
+    let set = false
+    let budget = body.len() * 4
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if is_quote(b) && bases.len() < MAX_BASES {
+            let end = closing(body, i, std.num.min(body.len(), i + 200))
+            // `/v1` is the shortest.
+            if end >= body.len() || body.byte(end) != b || end - i < 4 { continue }
+            let text = vein.text.slice(body, i + 1, end)
+            let path = base_named(t, text)
+            let full = text.contains("://")
+            if path.is_empty() && !full { continue }
+            let before = vein.text.slice(body, body.floor_char_boundary(i - std.num.min(i, 12)), i).trim_bytes({ c => c == ':' || c == '=' || std.text.is_ascii_space(c) })
+            let own = before.lower().ends_with("baseurl")
+            // A client's own address counts without a folder, and when it's somebody else's.
+            if path.is_empty() && !own { continue }
+            set = set || own
+            let base = Base { host: if full { host_of(t, text).0 } else { "" }, path }
+            if !bases.contains(base) { bases.push(base) }
+        }
+        if b != '(' || found.len() >= MAX_CALLS { continue }
+        let name = name_before(body, i)
+        let dot = i - name.len()
+        let owner = if dot > 0 && body.byte(dot - 1) == '.' { name_before(body, dot - 1) } else { "" }
+        let dotted = dot > 0 && body.byte(dot - 1) == '.'
+        let jquery = owner == "$" || owner == "jQuery"
+        let (address, method) = ("", if dotted { writing(name) } else { "" })
+        if !method.is_empty() {
+            address = joined(body, i + 1)
+        } else if name == "open" {
+            method = quoted_method(body, i + 1)
+            let comma = skip_space(body, skip_space(body, i + 1) + method.len() + 2)
+            if !method.is_empty() && comma < body.len() && body.byte(comma) == ',' { address = joined(body, comma + 1) }
+        } else {
+            let at = skip_space(body, i + 1)
+            if at >= body.len() { continue }
+            let telling = body.byte(at) == '{' || name == "fetch" || name == "ajax" || name == "axios" || is_quote(body.byte(at)) && joined(body, at).contains("/")
+            if telling && budget > 0 {
+                let read = arguments(body, i + 1, name == "ajax", mut budget)
+                address = read.0
+                method = read.1
+            }
+        }
+        if method.is_empty() { continue }
+        if written(t, method, address, !jquery && name != "fetch" && name != "open") is .Some(w) { found.push(w) }
+    }
+    // A script that quotes `/api` but no path below it puts that in front itself.
+    set = set || !bases.any({ b => ["\"", "'", "`"].any({ q => !b.path.is_empty() && body.contains("$q${b.path}/") }) })
+    let out: Vec<Call> = []
+    for w in found {
+        let named: Vec<Base> = [Base { host: w.host.clone(), path: w.path.clone() }]
+        if w.client && !bases.is_empty() && !bases.any({ b => !b.path.is_empty() && w.path.starts_with("${b.path}/") }) {
+            if set { named = [] }
+            for b in bases { named.push(Base { host: b.host.clone(), path: "${b.path}${w.path}" }) }
+        }
+        for n in named {
+            if out.len() >= MAX_CALLS || (!n.host.is_empty() && sibling_hosts(t, "://${n.host}").is_empty()) { continue }
+            if call_to(t, by, w.method, n.path) is .Some(c) { out.push(Call { host: n.host.clone(), ..c }) }
+        }
+    }
+    out
+}
+
+/// What a page's forms and scripts call. A form without an address leads to its own page.
+pub fn page_calls(t: vein.target.Target, p: Page) -> Vec<Call> {
+    let out: Vec<Call> = []
+    for tag in tags(p.body, p.lower, "form") {
+        if attribute(tag, "method").trim().lower() != "post" || out.len() >= MAX_CALLS { continue }
+        if t.resolve(p.path, decode_entities(attribute(tag, "action"))) is .Some(path) { out.push(Call { method: "POST", path: path.clone(), ask: path, by: p.path.clone() }) }
+    }
+    out.append_cloned(script_calls(t, p.path, p.body))
+    out
+}

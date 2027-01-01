@@ -27,10 +27,17 @@ struct Row {
     location: str
     source: str
     time_ms: u64
+    @std.Json(omit_empty)
+    allow: str
+    @std.Json(omit_empty)
+    mentioned_in: str
 }
 
 @derive(std.Json)
 struct TechRow { id: str, name: str, version: str, category: str, confidence: u64, evidence: Vec<str> }
+
+@derive(std.Json)
+struct CallRow { method: str, path: str, mentioned_in: str }
 
 @derive(std.Json)
 struct ProfileRow {
@@ -46,9 +53,10 @@ struct ProfileRow {
     certificate_names: Vec<str>
     hosts: Vec<str>
     paths: Vec<str>
+    endpoints: Vec<CallRow>
 }
 
-pub const CSV_HEAD: str = "timestamp,input,url,status_code,content_length,words,lines,content_type,title,location,source,method"
+pub const CSV_HEAD: str = "timestamp,input,url,status_code,content_length,words,lines,content_type,title,location,source,method,mentioned_in"
 
 /// Quoted when needed. A leading `=`, `+`, `-` or `@` is defused, since titles come from the target
 /// and spreadsheets run such cells as formulas.
@@ -61,29 +69,34 @@ priv fn row(host: str, f: vein.scan.Finding, now: str) -> Row {
     Row {
         timestamp: now.clone(), input: host.clone(), method: f.method.clone(), url: f.url.clone(), path: f.path.clone(), status_code: f.status,
         content_length: f.length, words: f.words, lines: f.lines, content_type: f.content_type.clone(),
-        title: f.title.clone(), location: f.location.clone(), source: f.source.clone(), time_ms: f.elapsed_ms,
+        title: f.title.clone(), location: f.location.clone(), source: f.source.clone(), time_ms: f.elapsed_ms, allow: f.allow.clone(), mentioned_in: f.mentioned_in.clone(),
     }
 }
 
 priv fn csv(r: Row) -> str {
     std.text.join([
         r.timestamp.clone(), csv_cell(r.input), csv_cell(r.url), "${r.status_code}", "${r.content_length}", "${r.words}", "${r.lines}",
-        csv_cell(r.content_type), csv_cell(r.title), csv_cell(r.location), csv_cell(r.source), csv_cell(r.method),
+        csv_cell(r.content_type), csv_cell(r.title), csv_cell(r.location), csv_cell(r.source), csv_cell(r.method), csv_cell(r.mentioned_in),
     ], ",")
 }
 
 /// One finding in httpx style. `code` paints a bracketed part.
 priv fn line(f: vein.scan.Finding, paint: (str, str) -> str) -> str {
     let out = vein.console.printable(f.url, 2000)
-    let parts: Vec<(str, str)> = [
+    let parts: Vec<(str, str)> = if !f.mentioned_in.is_empty() { [
+        (vein.console.BLOOD, f.method.clone()),
+        (vein.console.SAND, "not checked"),
+        (vein.console.ASH, "in ${f.mentioned_in}"),
+    ] } else { [
         (vein.console.BLOOD, if f.method == "GET" { "" } else { f.method.clone() }),
         (vein.console.status_color(f.status), "${f.status}"),
         (vein.console.ASH, "${f.length}"),
         (vein.console.ASH, f.content_type.clone()),
         (vein.console.BONE, f.title.clone()),
         (vein.console.ROSE, f.location.clone()),
+        (vein.console.ASH, if f.allow.is_empty() { "" } else { "allows ${f.allow}" }),
         (vein.console.BLOOD, f.source.clone()),
-    ]
+    ] }
     for p in parts {
         let text = vein.console.printable(p.1, 100)
         if !text.is_empty() { out.push(" [${paint(p.0, text)}]") }
@@ -175,5 +188,6 @@ pub fn profile_json(t: vein.target.Target, p: vein.fingerprint.Profile) -> str n
         webserver: p.server.clone(), ip: p.ip.clone(), protocol: p.protocol.clone(), favicon: p.favicon.clone(),
         tech: [TechRow { id: x.id.clone(), name: x.name.clone(), version: x.version.clone(), category: x.category.clone(), confidence: x.confidence, evidence: x.evidence.clone() } for x in p.techs],
         certificate_names: p.cert_names.clone(), hosts: p.hosts.clone(), paths: p.paths.clone(),
+        endpoints: [CallRow { method: c.method.clone(), path: c.path.clone(), mentioned_in: c.by.clone() } for c in p.calls],
     })
 }

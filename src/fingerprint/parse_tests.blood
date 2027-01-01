@@ -197,6 +197,8 @@ test "directory listings" {
     assert is_listing(page("<title>h - /x/</title><A HREF='/'>[To Parent Directory]</A>")) && !is_listing(page("<title>Index</title>"))
 }
 
+priv fn described_paths(t: vein.target.Target, page: str, text: str) -> Vec<str> { read_description(t, page, text).paths }
+
 test "api descriptions list their paths" {
     let t = vein.target.parse("https://a.com")?
     assert described_paths(t, "/docs/openapi.json", "{\"openapi\":\"3.0\",\"servers\":[{\"url\":\"/api/v3\"}],\"paths\":{\"/pet\":{\"post\":{}},\"/pet/{petId}/image\":{},\"/pet/{a}-{b}\":{}}}") == ["/api/v3/pet", "/api/v3/pet/1/image", "/api/v3/pet/1-1"]

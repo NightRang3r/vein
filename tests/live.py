@@ -461,6 +461,74 @@ def body_above_limit(vein):
         check(2048 <= got.row("/endless")["content_length"] < size, "a body without a length was not cut")
 
 
+def express(routes):
+    """A server that answers like Express: any method without a route gets a 404, also where another
+    method has one, and OPTIONS tells the methods of a route."""
+    def answer(r):
+        methods = routes.get(r.path) or routes.get(re.sub(r"/\d+$", "/:id", r.path)) or {}
+        if r.method in methods:
+            return methods[r.method]
+        if r.method == "OPTIONS" and methods:
+            return reply(",".join(methods), 200, "Allow: " + ",".join(methods))
+        return reply(f"<title>Error</title><pre>Cannot {r.method} {r.path}</pre>", 404)
+    return Site({"/": answer}, missing=answer)
+
+
+def shop():
+    """Three endpoints that only take POST, named in a script, a form and an API description."""
+    return express({
+        "/": {"GET": reply('<title>Shop</title><script src="/app.js"></script><form method="post" action="/subscribe"></form><a href="/user/logout">bye</a>')},
+        "/app.js": {"GET": reply('x.post("/api/import",d);fetch("/api/me",{method:"PUT"});x.delete(`/api/orders/${o.id}`);x.post("/user/logout");x.post("/private/x")', kind="text/javascript")},
+        "/openapi.json": {"GET": reply(json.dumps({"openapi": "3.0.0", "paths": {"/api/import": {"post": {}}, "/api/pets/{id}": {"get": {}, "patch": {}}, "/api/search": {"post": {}}}}), kind="application/json")},
+        "/api/me": {"GET": reply('{"me":1}', kind="application/json")},
+        "/api/import": {"POST": reply("imported", 201)}, "/subscribe": {"POST": reply("welcome to it", 201)}, "/api/search": {"POST": reply("all of the results", 200)},
+    })
+
+
+@case
+def endpoints_for_other_methods(vein):
+    """endpoints that only take POST are listed as not checked, and nobody sends them one"""
+    listed = {"POST /api/import", "POST /subscribe", "POST /api/search", "DELETE /api/orders/{id}", "PATCH /api/pets/{id}"}
+    flags = ["-rl", 0, "-nm", "-ep", "/private", "-H", "Cookie: sid=1", *vein.words(["openapi.json", *misses(20)])]
+    for extra, left, sent in [([], listed, set()), (["-mc", 200, "-ml", 77777], listed, set()), (["-x", "GET,POST"], {m for m in listed if "POST" not in m}, {"POST"})]:
+        with shop() as site:
+            got = vein.run("-u", site.url, *extra, *flags)
+            unchecked = [r for r in got.rows if r["source"] == "unchecked"]
+            same([f"{r['method']} {r['path']}" for r in unchecked], left, "unchecked endpoints")
+            check(all(r["status_code"] == 0 and r["mentioned_in"] and r["url"] == site.url + r["path"] for r in unchecked), f"rows: {unchecked}")
+            check(not any("mentioned_in" in r for r in got.rows if r["status_code"]), "a finding looks unchecked")
+            same({r.method for r in site.log} - {"GET", "HEAD", "OPTIONS", "VEIN"}, sent, "methods that were sent")
+            check(f"{len(got.rows) - len(unchecked)} matches found. {len(unchecked)} more endpoints are only mentioned" in got.err, "the summary is wrong")
+            if sent:
+                same([r["path"] for r in got.rows if r["method"] == "POST" and r["status_code"]], {"/api/import", "/subscribe", "/api/search"}, "endpoints found with POST")
+
+
+@case
+def unchecked_endpoints_in_the_output(vein):
+    """text and CSV mark endpoints that were not checked, and a resumed scan lists none twice"""
+    saved, out = vein.dir / "vein" / "resume", vein.dir / "out.jsonl"
+    with shop() as site:
+        flags = ["-u", site.url, "-nm", "-o", out, *vein.words([*misses(60), "openapi.json", *misses(200)[60:]])]
+        first = vein.start(*flags, "-rl", 60)
+        while len(site.log) < 150:
+            check(first.poll() is None and time.monotonic() < vein.deadline, "the scan ended before it could be stopped")
+            time.sleep(0.01)
+        first.send_signal(signal.SIGINT)
+        vein.finish(first)
+        vein.run(*flags, "-rl", 0, "-resume", next(saved.glob("*.txt")))
+        rows = [f"{r['method']} {r['path']}" for r in map(json.loads, out.read_text().splitlines()) if r["source"] == "unchecked"]
+        check({"POST /api/import", "POST /subscribe", "POST /api/search"} <= set(rows), f"rows: {rows}")
+        same(len(rows), len(set(rows)), "rows without repeats")
+        for flag, line in ("-csv", r",http://[^,]+/subscribe,0,0,0,0,,,,unchecked,POST,/$"), ("-silent", r"^http://\S+/subscribe \[POST\] \[not checked\] \[in /\]$"):
+            # Without -j, which the other cases all use.
+            got = subprocess.run([vein.binary, "-duc", "-u", site.url, "-nm", "-rl", "0", flag, *vein.words(misses(5))], capture_output=True, text=True, timeout=CASE_SECONDS,
+                                 env={"PATH": os.environ.get("PATH", ""), "HOME": str(vein.dir), "XDG_CONFIG_HOME": str(vein.dir)}, stdin=subprocess.DEVNULL)
+            check(re.search(line, got.stdout, re.M), f"{flag}: {got.stdout[:500]}")
+        print_only = vein.fingerprint("-u", site.url, "-ep", "/private")
+        check({"method": "POST", "path": "/subscribe", "mentioned_in": "/"} in print_only["endpoints"] and not any("private" in e["path"] for e in print_only["endpoints"]), "endpoints of -fpo -j")
+        same({r.method for r in site.log} - {"GET", "HEAD", "OPTIONS", "VEIN"}, set(), "methods that were sent")
+
+
 def webpack_map(code, size):
     """A source map as webpack writes it: most of the file comes before the code."""
     return json.dumps({"version": 3, "file": "app.js", "mappings": "AAAA,SAASA;" * (size // 11), "sources": ["webpack:///./node_modules/x/i.js", "webpack:///./src/api.js"],

@@ -16,6 +16,9 @@ pub struct Profile {
     pub hosts: Vec<str> = []
     /// Paths the target itself mentions: links, scripts, robots.txt, sitemaps.
     pub paths: Vec<str> = []
+    /// Endpoints it mentions with a method that can change data, those on the target among the paths
+    /// as well.
+    pub calls: Vec<Call> = []
     /// What the front page talks about, most used first.
     pub words: Vec<str> = []
     /// Methods from the `Allow` header.
@@ -31,7 +34,7 @@ pub struct Profile {
 
 pub fn Profile.has(p: Profile, id: str) -> bool { p.techs.any({ t => t.id == id }) }
 
-priv fn Profile.note(mut p: Profile, got: Vec<vein.http.Response>) {
+priv fn Profile.record(mut p: Profile, got: Vec<vein.http.Response>) {
     for r in got { if r.ok() && r.method == "GET" { p.answers.insert(r.url.clone(), r.status) } }
 }
 
@@ -58,6 +61,13 @@ priv fn absorb(mut paths: Vec<str>, more: Vec<str>) {
     for p in paths { let _ = seen.insert(p.clone()) }
     for p in more {
         if p != "/" && seen.insert(p.clone()) { paths.push(p.clone()) }
+    }
+}
+
+fn Profile.note(mut p: Profile, calls: Vec<Call>) {
+    absorb(mut p.paths, [c.ask.clone() for c in calls if c.host.is_empty()])
+    for c in calls {
+        if p.calls.len() < MAX_CALLS && !p.calls.any({ x => x.ask == c.ask && x.method == c.method && x.host == c.host }) { p.calls.push(c.clone()) }
     }
 }
 
@@ -94,6 +104,7 @@ priv fn read_front(t: vein.target.Target, start: str, mut b: Board, mut out: Pro
         absorb(mut out.hosts, sibling_hosts(t, r.body))
         absorb(mut out.paths, script_paths(t, r.body))
         absorb(mut out.paths, mentioned_paths(t, path, r))
+        out.note(page_calls(t, page))
         let location = r.header("location")
         if r.status < 300 || r.status >= 400 || location.is_empty() { return page }
         let .Some(next) = t.resolve(path, location) else { return page }
@@ -146,7 +157,7 @@ priv fn read_favicon(t: vein.target.Target, front: Page, mut out: Profile, mut b
         }
     }
     let r = vein.http.fetch(vein.http.Request { url: t.at(path), want_raw: true })
-    out.note([r.clone()])
+    out.record([r.clone()])
     if !r.ok() || r.status != 200 || r.raw.is_empty() || r.content_type() == "text/html" { return }
     out.favicon = favicon_hash(r.raw)
     b.observe_favicon(out.favicon)
@@ -156,7 +167,7 @@ priv fn read_probes(t: vein.target.Target, mut out: Profile, mut b: Board, missi
     let paths = b.probe_paths()
     let prefix = vein.text.slice(t.base, 0, t.base.len() - 1)
     let got = vein.http.fetch_all([vein.http.Request.get(t.at("$prefix$p")) for p in paths])
-    out.note(got)
+    out.record(got)
     for i in 0..got.len() {
         let r = got[i].clone()
         if !r.ok() || r.status == 404 || r.status == 429 { continue }
@@ -175,7 +186,7 @@ priv fn read_sitemaps(t: vein.target.Target, first: vein.http.Response, listed: 
     named = named.filter { p => p != "/sitemap.xml" }
     let replies: Vec<vein.http.Response> = [first.clone()]
     replies.append_cloned(vein.http.fetch_all([vein.http.Request { url: t.at(p), want_raw: true } for p in named]))
-    out.note(replies)
+    out.record(replies)
     let found: Vec<Vec<str>> = []
     let children: Vec<str> = []
     for r in replies {
@@ -210,7 +221,7 @@ priv fn read_well_known(t: vein.target.Target, mut out: Profile, mut b: Board) n
         vein.http.Request.get(t.at("/sitemap.xml")),
         vein.http.Request { url: t.root(), method: "OPTIONS" },
     ])
-    out.note(got)
+    out.record(got)
     let listed: Vec<str> = []
     if got[0].status == 200 && got[0].content_type() != "text/html" {
         absorb(mut out.paths, robots_paths(t, got[0].body))
@@ -231,7 +242,7 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
     }
     if sources.is_empty() { return }
     let got = vein.http.fetch_all([vein.http.Request.get(t.at(p)) for p in sources])
-    out.note(got)
+    out.record(got)
     let sample: Option<u64> = .None
     for i in 0..got.len() {
         let r = got[i].clone()
@@ -239,6 +250,7 @@ priv fn read_scripts(t: vein.target.Target, front: Page, mut out: Profile, mut b
         if sample.is_none() && r.length > 0 && !r.truncated { sample = .Some(i) }
         b.observe(Page { path: sources[i].clone(), headers: r.headers.clone() })
         absorb(mut out.paths, script_paths(t, r.body))
+        out.note(script_calls(t, sources[i], r.body))
         absorb(mut out.hosts, sibling_hosts(t, r.body))
         b.observe_script(r.body)
     }
@@ -267,7 +279,11 @@ pub fn Profile.also(mut p: Profile, t: vein.target.Target, page: vein.target.Hop
     p.techs = more.techs
     for w in more.words { vein.text.push_unique(mut p.words, w) }
     let here = page.target.origin() == t.origin()
-    if here || more.hosts.contains(t.hostname()) { absorb(mut p.paths, more.paths) }
+    if here || more.hosts.contains(t.hostname()) {
+        absorb(mut p.paths, more.paths)
+        // Seen from there, the target is the other host.
+        p.note(if here { more.calls.clone() } else { [Call { by: page.target.at(c.by), host: "", ..c.clone() } for c in more.calls if c.host.is_empty() || c.host == t.host] })
+    }
     if here {
         absorb(mut p.paths, [page.path.clone()])
         absorb(mut p.hosts, more.hosts)

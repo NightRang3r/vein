@@ -1,4 +1,5 @@
-/// Reading API descriptions (OpenAPI and Swagger, as JSON or YAML) for the paths they list.
+/// Reading API descriptions (OpenAPI and Swagger, as JSON or YAML) for the paths they list, and the
+/// methods those take.
 namespace vein.fingerprint
 
 const MAX_DESCRIBED: u64 = 500
@@ -69,13 +70,22 @@ struct Outline {
     server: str = ""
     keys: Vec<str> = []
     seen: Set<str> = Set.new()
+    /// The path being read, and those with each method that can change data.
+    at: str = ""
+    calls: Vec<(str, str)> = []
 }
 
 /// Generators that sort the keys put `swagger` last, where a cut file doesn't have it.
 fn Outline.top(mut o: Outline, key: str) { if key == "openapi" || key == "swagger" || key == "info" { o.described = true } }
 
 fn Outline.path(mut o: Outline, key: str) {
+    o.at = if key.starts_with("/") && key.len() <= 512 { key.clone() } else { "" }
     if key.starts_with("/") && key.len() <= 512 && o.keys.len() < MAX_DESCRIBED && o.seen.insert(key.clone()) { o.keys.push(key.clone()) }
+}
+
+fn Outline.method(mut o: Outline, key: str) {
+    let method = writing(key)
+    if !method.is_empty() && !o.at.is_empty() && o.calls.len() < MAX_CALLS { o.calls.push((method, o.at.clone())) }
 }
 
 priv fn is_mark(b: u8) -> bool { b == '{' || b == '[' || b == '}' || b == ']' || b == ',' }
@@ -114,6 +124,8 @@ fn Outline.flow(mut o: Outline, body: str, from: u64, section: str, above: u64) 
                 o.top(word)
             } else if depth == 2 && top == "paths" {
                 o.path(word)
+            } else if depth == 3 && top == "paths" {
+                o.method(word)
             }
             key = word
             word = ""
@@ -149,14 +161,19 @@ priv fn opening(body: str, at: u64, line: str, value: str) -> Option<u64> {
     if i < body.len() && (body.byte(i) == '{' || body.byte(i) == '[') { .Some(i) } else { .None }
 }
 
-/// The paths of a YAML description. Only the lines that matter are looked at, by their indentation:
+/// What an API description lists.
+pub struct Description { pub paths: Vec<str> = [], pub calls: Vec<Call> = [] }
+
+/// Reads a YAML description. Only the lines that matter are looked at, by their indentation:
 /// a whole parser refuses a file that was cut at the read limit, and has to bound aliases and depth
 /// that never matter here. What stands in braces is read by `flow`.
-priv fn yaml_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
+priv fn read_yaml(t: vein.target.Target, page: str, body: str) -> Description {
     let o = Outline {}
     let section = ""
     // Where the keys below the section start, 0 before the first. Servers also have a dash.
     let column: u64 = 0
+    // Where the methods of a path start.
+    let inner: u64 = 0
     let dash: u64 = 0
     let servers: u64 = 0
     let from: u64 = 0
@@ -186,7 +203,15 @@ priv fn yaml_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
                 column = indent
                 flow = opening(body, at, line, line)
             }
-            if indent == column && flow.is_none() && entry(line) is .Some((key, _)) { o.path(key) }
+            if flow.is_none() && indent == column && entry(line) is .Some((key, value)) {
+                o.path(key)
+                inner = 0
+                flow = opening(body, at, line, value)
+                above = 2
+            } else if flow.is_none() && indent > column {
+                if inner == 0 { inner = indent }
+                if indent == inner && entry(line) is .Some((key, _)) { o.method(key) }
+            }
         } else if section == "servers" {
             if item && (servers == 0 || indent == dash) {
                 servers += 1
@@ -206,23 +231,24 @@ priv fn yaml_paths(t: vein.target.Target, page: str, body: str) -> Vec<str> {
         }
         if flow is .Some(i) { from = (body.find_from("\n", o.flow(body, i, section, above)) ?? body.len()) + 1 }
     }
-    let out: Vec<str> = []
+    let out = Description {}
     if !o.described { return out }
     let base = api_base(t, page, o.named, o.server)
     for key in o.keys {
-        if t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out, p) }
+        if t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out.paths, p) }
     }
+    for c in o.calls { if call_to(t, page, c.0, "$base${c.1}") is .Some(call) { out.calls.push(call) } }
     out
 }
 
-/// The described paths, or nothing when the text isn't a description.
-pub fn described_paths(t: vein.target.Target, page: str, text: str) -> Vec<str> {
+/// What a description lists, or nothing when the text isn't one.
+pub fn read_description(t: vein.target.Target, page: str, text: str) -> Description {
     let body = if text.starts_with("\u{feff}") { vein.text.tail(text, 3) } else { text.clone() }
-    if !body.trim_start_view().starts_with("{") { return yaml_paths(t, page, body) }
-    let out: Vec<str> = []
+    if !body.trim_start_view().starts_with("{") { return read_yaml(t, page, body) }
+    let out = Description {}
     if !body.contains("\"openapi\"") && !body.contains("\"swagger\"") {
         // YAML can look like JSON without the quotes.
-        return if body.contains("openapi:") || body.contains("swagger:") { yaml_paths(t, page, body) } else { out }
+        return if body.contains("openapi:") || body.contains("swagger:") { read_yaml(t, page, body) } else { out }
     }
     let root = std.json.Cursor.new(std.bytes.of_str(body))
     let named: Option<str> = try root.str_or("basePath", "")
@@ -230,11 +256,19 @@ pub fn described_paths(t: vein.target.Target, page: str, text: str) -> Vec<str> 
     let base = api_base(t, page, named ?? "", server ?? "")
     let listed: Option<std.json.Cursor> = try root.field("paths")
     let .Some(paths) = listed else { return out }
-    while out.len() < MAX_DESCRIBED {
+    while out.paths.len() < MAX_DESCRIBED {
         let next: Option<Option<std.json.Field>> = try paths.next_field()
         let .Some(.Some(f)) = next else { break }
         let key = f.key_str() ?? ""
-        if key.starts_with("/") && t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out, p) }
+        if !key.starts_with("/") { continue }
+        if t.resolve("/", "$base${fill(key)}") is .Some(p) { vein.text.push_unique(mut out.paths, p) }
+        let item = f.value
+        while out.calls.len() < MAX_CALLS {
+            let inner: Option<Option<std.json.Field>> = try item.next_field()
+            let .Some(.Some(m)) = inner else { break }
+            let method = writing(m.key_str() ?? "")
+            if !method.is_empty() && call_to(t, page, method, "$base$key") is .Some(call) { out.calls.push(call) }
+        }
     }
     out
 }

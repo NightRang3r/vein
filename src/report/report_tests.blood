@@ -19,5 +19,21 @@ test "stats line" {
 test "methods other than get are shown" {
     let f = vein.scan.Finding { method: "POST", url: "https://a.com/x", path: "/x", status: 400, length: 5, words: 1, lines: 1, content_type: "", title: "", location: "", source: "api", elapsed_ms: 1 }
     assert line(f, { _, t => t.clone() }) == "https://a.com/x [POST] [400] [5] [api]"
-    assert csv(row("a.com", f, "now")).ends_with(",api,POST")
+    assert csv(row("a.com", f, "now")).ends_with(",api,POST,")
+}
+
+test "an endpoint nobody asked can't be taken for a finding" {
+    let f = vein.scan.Finding { method: "POST", url: "https://a.com/pets/{id}", path: "/pets/{id}", status: 0, length: 0, words: 0, lines: 0, content_type: "", title: "", location: "", source: "unchecked", elapsed_ms: 0, mentioned_in: "/a\u{1b}[2J.js" }
+    assert line(f, { _, t => t.clone() }) == "https://a.com/pets/{id} [POST] [not checked] [in /a [2J.js]"
+    assert csv(row("a.com", f, "now")).ends_with(",unchecked,POST,/a\u{1b}[2J.js")
+    let text = std.json.encode(row("a.com", f, "now"))
+    assert text.contains("\"status_code\":0,") && text.ends_with(",\"source\":\"unchecked\",\"time_ms\":0,\"mentioned_in\":\"/a\\u001b[2J.js\"}")
+}
+
+test "a 405 shows the methods it names" {
+    let f = vein.scan.Finding { url: "https://a.com/x", path: "/x", status: 405, length: 5, words: 1, lines: 1, content_type: "", title: "", location: "", source: "api", elapsed_ms: 1, allow: "POST, OPTIONS" }
+    assert line(f, { _, t => t.clone() }) == "https://a.com/x [405] [5] [allows POST, OPTIONS] [api]"
+    assert std.json.encode(row("a.com", f, "now")).ends_with(",\"time_ms\":1,\"allow\":\"POST, OPTIONS\"}")
+    // Other rows stay as they were.
+    assert std.json.encode(row("a.com", vein.scan.Finding { allow: "", ..f.clone() }, "now")).ends_with(",\"source\":\"api\",\"time_ms\":1}")
 }

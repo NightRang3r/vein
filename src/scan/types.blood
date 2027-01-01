@@ -15,6 +15,11 @@ pub struct Finding {
     /// The wordlist or behaviour that led here.
     pub source: str
     pub elapsed_ms: u64
+    /// The methods a 405 says the path takes.
+    pub allow: str = ""
+    /// Where the target names the endpoint, when it was never asked with this method. There is no
+    /// answer then, so status and sizes are 0.
+    pub mentioned_in: str = ""
 }
 
 @derive(Copy)

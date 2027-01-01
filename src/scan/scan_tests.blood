@@ -1195,3 +1195,72 @@ test "counting has a limit for each target" {
         assert e.numbered == MAX_NUMBERED
     }
 }
+
+/// Keeps what was reported as unchecked in a file.
+layer Sink.Noted: Sink needs { std.sys.Fs } {
+    fn found(_host: str, f: Finding) {
+        if f.source == "unchecked" { std.sys.write_text("/noted", "${std.sys.Fs.read_text("/noted") ?? ""}${f.method} ${f.path} ${f.mentioned_in}\n") ?? () }
+    }
+    fn progress(_host: str, _p: Progress) {}
+}
+
+priv fn express() -> vein.http.Site {
+    vein.http.Site {}
+        .with("/app.js", typed("text/javascript", "a.post('/api/import');a.post('/api/me');a.put('/api/shut');a.delete(`/api/users/$${u.id}`);a.post('/user/logout');a.post('/hidden/x')"))
+        .with("/openapi.json", json(200, "{\"openapi\":\"3.0\",\"paths\":{\"/api/import\":{\"post\":{}},\"/pets/{id}\":{\"get\":{},\"delete\":{}}}}"))
+        .with("GET /api/me", json(200, "{\"me\":1}")).with("GET /api/shut", json(405, "no")).with("POST /api/import", json(201, "made"))
+}
+
+test "endpoints that only take other methods are listed, once and unasked" {
+    for (methods, flags, want) in [
+        (["GET"].to_vec(), "", ["DELETE /api/users/{id} /app.js", "DELETE /pets/{id} /openapi.json", "POST /api/import /app.js"].to_vec()),
+        (["GET", "POST"].to_vec(), "", ["DELETE /api/users/{id} /app.js", "DELETE /pets/{id} /openapi.json"].to_vec()),
+        (["GET"].to_vec(), "filters", ["DELETE /api/users/{id} /app.js", "DELETE /pets/{id} /openapi.json", "POST /api/import /app.js", "PUT /api/shut /app.js"].to_vec()),
+        (["GET"].to_vec(), "na", ["x"][1..].to_vec()),
+    ] {
+        provide { vein.http.Http.Fake(express()), std.sys.Random.Fixed, std.sys.MemFs, Sink.Noted, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.probe = vein.request.Probe { methods: methods.clone() }
+            o.adaptive = flags != "na"
+            o.keep_session = true
+            o.excluded = vein.target.Excluded.parse(["/hidden"])?
+            if flags == "filters" {
+                o.rules.codes = ranges("200")?
+                o.rules.lengths = ranges("77777")?
+            }
+            let e = engine(o)?
+            e.add(list(["app.js", "openapi.json"]))
+            e.run()
+            assert e.report_unchecked() == want.len() && e.report_unchecked() == 0
+            let got = (std.sys.Fs.read_text("/noted") ?? "").lines()
+            got.sort()
+            assert got == want
+            assert e.findings.any({ f => f.method == "POST" && f.path == "/api/import" }) == e.options.probe.methods.contains("POST")
+        }
+    }
+}
+
+test "a stopped scan lists every unchecked endpoint once over both runs" {
+    for steps in 0u64..60 {
+        provide { vein.http.Http.Fake(express()), std.sys.Random.Fixed, std.sys.MemFs, Sink.Noted, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 2
+            let a = engine(o)?
+            a.add(list(["app.js", "openapi.json"]))
+            a.add(list(numbered(20)))
+            for _ in 0..steps { let _ = a.step() }
+            a.stop("test")
+            a.run()
+            let _ = a.report_unchecked()
+            let b = engine(options()?)?
+            b.resume(a.saved())
+            b.add(list(["app.js", "openapi.json"]))
+            b.add(list(numbered(20)))
+            b.run()
+            let _ = b.report_unchecked()
+            let got = (std.sys.Fs.read_text("/noted") ?? "").lines()
+            got.sort()
+            assert [vein.text.before(g, " /app.js") for g in got] == ["DELETE /api/users/{id}", "DELETE /pets/{id} /openapi.json", "POST /api/import", "POST /hidden/x", "POST /user/logout"]
+        }
+    }
+}

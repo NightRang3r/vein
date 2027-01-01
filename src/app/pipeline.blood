@@ -20,6 +20,8 @@ pub struct Plan {
 
 pub struct Outcome {
     pub found: u64 = 0
+    /// Endpoints that were listed without a check.
+    pub unchecked: u64 = 0
     pub reached: bool = true
     /// Set when the target wasn't finished.
     pub saved: Option<vein.scan.Saved> = .None
@@ -216,6 +218,7 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
         profile.paths = paths
     }
     if o.fp_only {
+        profile.calls = profile.calls.filter { c => c.host.is_empty() && !plan.excluded.covers(c.path) && !plan.excluded.covers(c.ask) }
         let plain = if o.jsonl { vein.report.profile_json(t, profile) } else { vein.report.profile_line(t, profile) }
         vein.report.emit(plain, plain, o.output)
         return Outcome {}
@@ -273,17 +276,18 @@ pub fn scan_target(plan: Plan, t: vein.target.Target, keep: vein.scan.Saved -> (
             drive(mut engine, keep)
         }
     }
+    let unchecked = engine.report_unchecked()
     let lessons = lessons(plan, lists, engine, earlier, book)
     if engine.stopped.is_empty() {
-        let .Some(r) = engine.refusal() else { return Outcome { found: engine.findings.len(), lessons } }
+        let .Some(r) = engine.refusal() else { return Outcome { found: engine.findings.len(), unchecked, lessons } }
         let closed = !r.login.is_empty()
         vein.console.error(if closed { login_line(t, r) } else { refused_line(t, r, earlier.is_some()) })
         // Worth one more try later. A target that refuses then, too, just answers like that, and one
         // that wants a login does so until the user has one, which takes a new scan.
         let saved: Option<vein.scan.Saved> = if closed || earlier.is_some() { .None } else { .Some(engine.saved()) }
-        return Outcome { found: engine.findings.len(), saved, refused: true, lessons }
+        return Outcome { found: engine.findings.len(), unchecked, saved, refused: true, lessons }
     }
     let line = "Stopped scanning ${t.host}: ${engine.stopped}"
     if vein.stop.requested() { vein.console.warn(line) } else { vein.console.error(line) }
-    Outcome { found: engine.findings.len(), saved: .Some(engine.saved()), lessons }
+    Outcome { found: engine.findings.len(), unchecked, saved: .Some(engine.saved()), lessons }
 }

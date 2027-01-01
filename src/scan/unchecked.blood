@@ -1,0 +1,35 @@
+/// Telling about endpoints the target names with a method that vein doesn't send on its own.
+namespace vein.scan
+
+fn Engine.note(mut e: Engine, calls: Vec<vein.fingerprint.Call>) {
+    for c in calls {
+        let key = "${c.method} ${e.fold(c.ask)}"
+        if c.host.is_empty() && e.calls.len() < vein.fingerprint.MAX_CALLS && !e.calls.contains(key) { e.calls.insert(key, c.clone()) }
+    }
+}
+
+/// Lists the endpoints that are only known from what the target says, and answers how many. Left out
+/// are those with an answer worth showing, or whose method was sent. Matchers and filters have
+/// nothing to go by here.
+pub fn Engine.report_unchecked(mut e: Engine) -> u64 needs { Sink } {
+    let calls = e.profile.calls.clone()
+    e.note(calls)
+    let settled: Set<str> = Set.new()
+    for m in e.marks { let _ = settled.insert(e.fold(m.path)) }
+    // A stopped scan asks for these when it is resumed.
+    if !e.stopped.is_empty() { for p in e.open { let _ = settled.insert(e.fold(p)) } }
+    let count: u64 = 0
+    for c in std.mem.take(mut e.calls).values() {
+        let name = e.fold(c.ask)
+        if settled.contains(name) || !e.seen.contains(name) || e.options.probe.methods.contains(c.method) { continue }
+        if e.options.excluded.covers(c.path) || e.options.excluded.covers(c.ask) || (e.options.keep_session && ends_session(c.path)) { continue }
+        // Noted like a finished path, so that a resumed scan doesn't list it again.
+        if !e.done.insert(e.hash("${c.method} ${c.ask}")) { continue }
+        Sink.found(e.target.host, Finding {
+            method: c.method.clone(), url: e.target.at(c.path), path: c.path.clone(), status: 0, length: 0, words: 0, lines: 0,
+            content_type: "", title: "", location: "", source: "unchecked", elapsed_ms: 0, mentioned_in: c.by.clone(),
+        })
+        count += 1
+    }
+    count
+}

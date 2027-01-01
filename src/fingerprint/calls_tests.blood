@@ -1,0 +1,90 @@
+namespace vein.fingerprint
+
+priv fn named(calls: Vec<Call>) -> Vec<str> { ["${c.method} ${c.path}" for c in calls] }
+
+priv fn called(js: str) -> Vec<str> fails { vein.target.BadTarget } { named(script_calls(vein.target.parse("https://a.com")?, "/app.js", js)) }
+
+test "scripts tell the methods of their calls" {
+    for (js, want) in [
+        ("axios.post(\"/api/import\",{a:1})", "POST /api/import"), ("$.post('/save.php?x=1', f)", "POST /save.php"), ("this.$$http.put(`/api/me`)", "PUT /api/me"), ("http.patch( '/api/me' )", "PATCH /api/me"), ("c.delete(\"/api/me\")", "DELETE /api/me"),
+        ("fetch(\"/api/x\",{method:\"POST\"})", "POST /api/x"), ("fetch ('/api/x', { headers: { 'method': 'PUT' }, body: f({method:'PUT'}), \"method\" : 'post' })", "POST /api/x"), ("e(\"/api/x\",{body:JSON.stringify(t),method:\"DELETE\"})", "DELETE /api/x"),
+        ("$.ajax({url:\"/api/x\",type:\"POST\"})", "POST /api/x"), ("$.ajax({type:'post',data:{url:'/no'},url:'/api/x'})", "POST /api/x"), ("jQuery.ajax('/api/x',{type:'PUT'})", "PUT /api/x"), ("Object(r.a)({url:\"/user/login\",method:\"post\",data:e})", "POST /user/login"), ("axios({method:'post',url:'/api/x'})", "POST /api/x"),
+        ("xhr.open(\"POST\",\"/api/x\",!0)", "POST /api/x"), ("x.open( 'put' , '/api/x')", "PUT /api/x"), ("fetch(\"https://A.com/api/x\",{method:\"POST\"})", "POST /api/x"), ("a=/[\"']/g,b.post('/api/x')", "POST /api/x"), ("c.post('api/x')", "POST /api/x"),
+    ] { assert called(js)? == [want.clone()] }
+}
+
+test "calls that say nothing of use are left out" {
+    for js in ["axios.get(\"/api/x\")", "fetch(\"/api/x\")", "fetch('/api/x',{method:'GET'})", "fetch('/api/x',{method:m})", "fetch('/api/x',{method:e?'PUT':'POST'})", "$.ajax({url:'/api/x'})", "f({url:'/api/x',type:'post'})", "xhr.open('GET','/api/x')", "window.open('/api/x','POST')",
+        "m.delete('key')", "c.post(u)", "c.post(u+'/x')".replace("u+'/x'", "u"), "c.post('https://b.com/api/x')", "c.post('//b.com/api/x')", "c.post(`$${u}`)", "post('/api/x')", "c.post('/a b')", "c.post('/api/x\n')", "c.put('/img/a.png')", "c.post('javascript:x/y')", "c.post('/\u{1b}[2Jab')"] { assert called(js)?.is_empty() }
+}
+
+test "parts that vary become placeholders" {
+    for (js, path, ask) in [("`/api/users/$${e.user.id}/avatar`", "/api/users/{id}/avatar", "/api/users/1/avatar"), ("\"/api/users/\"+e.id+\"/avatar\"", "/api/users/{id}/avatar", "/api/users/1/avatar"), ("'/api/users/' + id", "/api/users/{id}", "/api/users/1"), ("'/api/users/'+enc(id)+'/x'", "/api/users/{enc}", "/api/users/1"),
+        ("`/api/users/$${f(a, b)}`", "/api/users/{}", "/api/users/1"), ("'/api/import'+q", "/api/import", "/api/import"), ("`$${API}/import`", "/import", "/import"), ("s.api+'/import'", "/import", "/import"), ("'/api/pets/{petId}'", "/api/pets/{petId}", "/api/pets/1")] {
+        let all = script_calls(vein.target.parse("https://a.com")?, "/app.js", "c.delete($js)")
+        assert all.len() == 1 && all[0].path == path && all[0].ask == ask && all[0].by == "/app.js"
+    }
+}
+
+test "calls below the folder of their client" {
+    assert called("a=x.create({baseURL:\"/api/v1\"});a.post(\"/users\");a.put('teams/1');a.delete('/api/v1/me');fetch('/login',{method:'POST'});$.post('/old')")? == ["POST /api/v1/users", "PUT /api/v1/teams/1", "DELETE /api/v1/me", "POST /login", "POST /old"]
+    assert called("h='/api';a.post('/users')")? == ["POST /api/users"]
+    // With other paths written out in full, it could be either.
+    assert called("h='/api';a.post('/users');g('/api/me')")? == ["POST /users", "POST /api/users"]
+}
+
+test "calls to other hosts are told apart" {
+    let t = vein.target.parse("https://app.acme.com")?
+    for (js, host, path) in [("x={baseURL:'https://api.acme.com/v2/'};c.post('/users')", "api.acme.com", "/v2/users"), ("x={baseURL:\"https://API.acme.com\"};c.post('/users')", "api.acme.com", "/users"), ("c.post('https://api.acme.com/users')", "api.acme.com", "/users"), ("x={baseURL:'https://app.acme.com/'};c.post('/users')", "", "/users"), ("x='https://cdn.net/v1';c.post('/users')", "", "/users")] {
+        let all = script_calls(t, "/a.js", js)
+        assert all.len() == 1 && all[0].host == host && all[0].path == path
+    }
+    for js in ["x={baseURL:'https://b.com/api'};c.post('/users')", "c.post('https://b.com/users')", "c.post('https://notacme.com/users')"] { assert script_calls(t, "/a.js", js).is_empty() }
+}
+
+test "forms tell their method" {
+    let t = vein.target.parse("https://a.com")?
+    let p = Page.from(vein.http.Response { status: 200, body: "<FORM class=x METHOD=Post action='save?a=1&amp;b'><form method=\"post\"><form action=/find><form method=get action=/find><form method='post' action='https://b.com/x'><form data-method=post action=/no><script>$.post('/up/load')</script>" }, "/shop/cart")
+    assert named(page_calls(t, p)) == ["POST /shop/save", "POST /up/load"]
+    assert page_calls(t, p)[0].by == "/shop/cart"
+}
+
+test "api descriptions tell the methods of their paths" {
+    let t = vein.target.parse("https://a.com")?
+    let want = ["POST /v1/users", "PUT /v1/pets/{id}", "DELETE /v1/pets/{id}", "PATCH /v1/last"]
+    let json = "{\"openapi\":\"3.0\",\"servers\":[{\"url\":\"/v1\"}],\"paths\":{\"/users\":{\"get\":{\"put\":1},\"post\":{\"delete\":{}}},\"/pets/{id}\":{\"parameters\":[{\"patch\":1}],\"put\":{},\"delete\":{}},\"/none\":[],\"/last\":{\"patch\":{}}}}"
+    let block = "openapi: 3\nservers:\n  - url: /v1\npaths:\n  /users:\n    get:\n      put: x\n    # post\n    post:\n      description: |\n        delete:\n  \"/pets/{id}\":\n      parameters:\n        - patch: 1\n      'put': {}\n      delete:\n        x: 1\n  /none:\n  /last:\n    patch: {delete: 1}\ncomponents:\n  /no:\n    post: {}\n"
+    let mixed = "openapi: 3\nservers: [{url: /v1}]\npaths:\n  /users: {get: {put: 1}, post: {delete: 1}}\n  /pets/{id}: {\n    put: {}, # patch: {}\n    \"delete\": {}\n  }\n  /none: {}\n  /last:\n    patch: {}\n"
+    let flow = "openapi: 3\nservers: [{url: /v1}]\npaths: {/users: {get: {put: 1}, post: {delete: 1}}, \"/pets/{id}\": {put: {}, delete: {}}, /none: {}, /last: {patch: {}}}\n"
+    for text in [json, block.clone(), block.replace("\n", "\r\n"), mixed, flow] {
+        assert named(read_description(t, "/openapi", text).calls) == want
+        for end in 0..text.len() {
+            let some = named(read_description(t, "/openapi", vein.text.slice(text, 0, end)).calls)
+            assert some.len() <= want.len() && some.all({ s => want.any({ w => w == s }) })
+        }
+    }
+    let odd = read_description(t, "/x", "{\"openapi\":1,\"paths\":{\"/a/{b \\u001bc}/{d\":{\"post\":{}},\"/a/../e/{f}\":{\"post\":{}},\"//b.com/{x}\":{\"post\":{}}}}").calls
+    assert named(odd) == ["POST /a/{}/{d}", "POST /e/1"]
+}
+
+test "scripts cut anywhere, and letters of any size, are harmless" {
+    let t = vein.target.parse("https://a.com")?
+    let js = "\u{e9}.post('/\u{e9}/a',x);baseURL:\"/api\";fetch(`/a/$${\u{130}.id}/b`,{method:'POST'});$.ajax({url:'/x/'+i+'/y\\'',type:\"PUT\"});x.open('POST','/up');o({'url':\"/z/z\",method:'delete'})(('\u{1f600}"
+    let bytes = std.bytes.of_str(js)
+    for end in 0..bytes.len() {
+        let text = std.text.from_utf8_lossy(bytes[0..end])
+        for c in script_calls(t, "/a.js", text) { assert vein.target.is_path(c.ask) && c.path.starts_with("/") }
+        let _ = script_calls(t, "/a.js", std.text.from_utf8_lossy(bytes[end..bytes.len()]))
+    }
+}
+
+test "hostile scripts take no time and name only so much" {
+    let t = vein.target.parse("https://a.com")?
+    for part in ["(", "({", "fetch(", "fetch('/a',{", ".post('", ".post('\"`", "ajax({url:", ".open('POST'", ".open('POST',", "'", "\\", "`$${", "a+", "('/a/'+", "({url:'/a/b',", "\u{e9}(", "a", "$", "(\"/", ".post(a.b."] {
+        let _ = script_calls(t, "/a.js", part.repeat(10_000))
+        let _ = script_calls(t, "/a.js", "fetch(${part.repeat(10_000)}")
+    }
+    assert script_calls(t, "/a.js", std.text.join(["c.post('/page$i');" for i in 0u64..3000], "")).len() == MAX_CALLS
+    let many = std.text.join(["\"/p$i\":{\"post\":{},\"put\":{}}" for i in 0u64..400], ",")
+    assert read_description(t, "/a.json", "{\"openapi\":1,\"paths\":{$many}}").calls.len() == MAX_CALLS
+}

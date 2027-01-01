@@ -84,7 +84,7 @@ test "another page adds its technologies, and its paths when it is on the target
         .with("https://a.test/", html(200, "nginx", "<title>Static</title>"))
         .with("https://a.test/app/login", html(200, "nginx", "<title>App</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><a href=\"/app/inner\">s</a>"))
         .with("https://b.test/app/login", html(200, "nginx", "<title>App</title><meta name=\"generator\" content=\"WordPress 6.4.2\"><a href=\"/app/inner\">s</a>"))
-        .with("https://ui.a.test/", html(200, "nginx", "<meta name=\"generator\" content=\"WordPress 6.4.2\"><script>api='https://a.test/';go('/app/inner')</script>"))
+        .with("https://ui.a.test/", html(200, "nginx", "<meta name=\"generator\" content=\"WordPress 6.4.2\"><script>api='https://a.test/';go('/app/inner');c.post('https://a.test/import');c.post('https://other.a.test/no');$$.post('/own')</script>"))
     provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed } {
         let t = vein.target.parse("https://a.test")?
         for (url, same) in [("/app/login", true), ("https://b.test/app/login", false), ("https://ui.a.test/", true)] {
@@ -94,6 +94,7 @@ test "another page adds its technologies, and its paths when it is on the target
             let .Some(page) = t.redirect("/", url) else { assert false; return }
             assert p.also(t, page, mut b, 2) == ""
             assert p.has("wordpress") && p.title == "Static" && p.paths.contains("/app/inner") == same
+            if url == "https://ui.a.test/" { assert ["${c.method} ${c.path} ${c.by}" for c in p.calls] == ["POST /import https://ui.a.test/", "POST /own https://ui.a.test/"] && p.paths.contains("/import") && !p.paths.contains("/no") }
         }
     }
 }

@@ -94,7 +94,7 @@ priv fn work(asked: vein.cli.Options) needs {
     } else {
         let _: Option<()> = try std.sys.Fs.remove(progress.path)
     }
-    vein.console.info("Scan ${if cut { "stopped after" } else { "completed in" }} ${seconds((std.sys.Clock.now() - started) / 1_000_000)}. $total matches found.${if targets.len() > 1 { ledger.refusals() } else { "" }}")
+    vein.console.info("Scan ${if cut { "stopped after" } else { "completed in" }} ${seconds((std.sys.Clock.now() - started) / 1_000_000)}. $total matches found.${ledger.mentions()}${if targets.len() > 1 { ledger.refusals() } else { "" }}")
 }
 
 /// Runs the program and answers its exit status.

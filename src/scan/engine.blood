@@ -132,6 +132,8 @@ pub struct Engine {
     /// Whether to fingerprint again as soon as nothing is under way.
     priv stale: bool
     priv resources: u64
+    /// Endpoints named with a method that can change data, by method and path.
+    priv calls: Map<str, vein.fingerprint.Call>
     /// Paths that never got a proper answer.
     priv open: Vec<str>
     priv marks: Vec<Mark>
@@ -150,7 +152,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
         errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
-        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
+        watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, calls: Map.new(), open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
 }
@@ -164,7 +166,7 @@ pub fn Engine.add(mut e: Engine, s: vein.wordlist.Source) {
 
 /// Tells paths apart, and with other methods than GET also those, so a scan with more methods
 /// doesn't skip what one with fewer did.
-priv fn Engine.hash(e: Engine, path: str) -> u64 {
+fn Engine.hash(e: Engine, path: str) -> u64 {
     let methods = std.text.join(e.options.probe.methods, ",")
     std.hash.fnv1a(std.bytes.of_str(if methods == "GET" { e.fold(path) } else { "$methods ${e.fold(path)}" }))
 }
@@ -213,7 +215,7 @@ priv fn Engine.jump(mut e: Engine, move b: Batch) {
     e.batches.push_front(b)
 }
 
-priv fn Engine.fold(e: Engine, path: str) -> str { if e.profile.case_insensitive { path.lower() } else { path.clone() } }
+fn Engine.fold(e: Engine, path: str) -> str { if e.profile.case_insensitive { path.lower() } else { path.clone() } }
 
 priv fn ends_session(path: str) -> bool {
     for w in ["logout", "signout", "sign-out", "sign_out", "logoff"] {
@@ -524,6 +526,7 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
     // What the page given with -tech-url said still holds.
     for x in e.profile.paths { vein.text.push_unique(mut p.paths, x) }
     for x in e.profile.words { vein.text.push_unique(mut p.words, x) }
+    p.calls.append_cloned(e.profile.calls)
     let fresh = [t.label() for t in p.techs if !e.profile.has(t.id)]
     vein.console.info(if fresh.is_empty() { "No new technologies identified" } else { "Newly identified: ${vein.console.printable(std.text.join(fresh, ", "), 600)}" })
     p.case_insensitive = p.case_insensitive || e.profile.case_insensitive
@@ -872,6 +875,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         location: e.location(job.path, r),
         source: job.source.clone(),
         elapsed_ms: r.elapsed_ms,
+        allow: if r.status == 405 { r.header("allow") } else { "" },
     }
     if e.options.mutations && !again { e.number(job, f) }
     if e.repeated(f, r) { return }
@@ -991,9 +995,14 @@ priv fn Engine.follow(mut e: Engine, job: Job, page: vein.fingerprint.Page, f: F
         for p in vein.fingerprint.html_links(e.target, page) { paths.push(p.clone()) }
         if f.content_type.contains("html") || f.content_type.contains("javascript") {
             for p in vein.fingerprint.script_paths(e.target, page.body) { paths.push(p.clone()) }
+            let calls = vein.fingerprint.page_calls(e.target, page)
+            for c in calls { if c.host.is_empty() { paths.push(c.ask.clone()) } }
+            e.note(calls)
         }
         if vein.fingerprint.may_describe(job.path, f.content_type) {
-            for p in vein.fingerprint.described_paths(e.target, job.path, page.body) {
+            let d = vein.fingerprint.read_description(e.target, job.path, page.body)
+            e.note(d.calls)
+            for p in d.paths {
                 if !e.seen.contains(e.fold(p)) { described.push(p.clone()) }
             }
             if !described.is_empty() { vein.console.info("${job.path} describes ${described.len()} new paths") }

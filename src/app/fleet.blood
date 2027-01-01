@@ -25,6 +25,8 @@ pub struct Ledger {
     /// Whether the user knows that certificates go unchecked.
     priv warned: bool = false
     pub total: u64 = 0
+    /// Endpoints that were listed without a check.
+    pub unchecked: u64 = 0
     /// Roots of the targets that refused nearly everything.
     pub refused: Vec<str> = []
     priv taken: Set<str> = Set.new()
@@ -83,6 +85,12 @@ pub fn Ledger.refusals(l: Ledger) -> str {
     " ${l.refused.len()} ${if l.refused.len() == 1 { "target" } else { "targets" }} refused nearly everything, so nothing is known about what exists there."
 }
 
+/// Endpoints that are no matches, as nobody asked them.
+pub fn Ledger.mentions(l: Ledger) -> str {
+    if l.unchecked == 0 { return "" }
+    " ${l.unchecked} more ${if l.unchecked == 1 { "endpoint is" } else { "endpoints are" }} only mentioned, with methods that vein sends when -x names them."
+}
+
 /// Notes how far a running target has come.
 fn Ledger.keep(mut l: Ledger, s: vein.scan.Saved) needs { std.sys.Fs, vein.console.Console } {
     l.running.insert(s.root.clone(), s.clone())
@@ -136,6 +144,7 @@ priv fn visit(m: Mission, given: vein.target.Target, ledger: Mutex<Ledger>) need
                 if noted.is_none() { vein.console.verbose("Could not write ${m.plan.history}") }
                 ledger.with { mut l =>
                     l.total += result.found
+                    l.unchecked += result.unchecked
                     if !m.scans || !result.reached { return }
                     l.settle(t.root(), result.saved)
                     if result.refused { l.refused.push(t.root()) }
