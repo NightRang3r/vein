@@ -892,3 +892,16 @@ test "a block that swallows the second look at a source map is waited out" {
         }
     }
 }
+
+test "a source map refused by a block at the start is still read again" {
+    provide { vein.http.Http.Fake(vein.http.Site {}), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        let job = Job { path: "/m.js.map", method: "GET", source: "", depth: 0, hops: 0 }
+        e.marks.push(Mark { path: job.path.clone(), source: "", depth: 0, hops: 0 })
+        e.watch.held.push(Held { tag: 1, job: job.clone(), reply: html(403, "denied") })
+        e.watch.held.push(Held { tag: 2, job: Job { reread: true, ..job.clone() }, reply: html(403, "denied") })
+        e.reopen()
+        assert e.redo.len() == 1 && e.watch.held.is_empty()
+        assert e.redo.pop_front() is .Some(j) && j.reread
+    }
+}

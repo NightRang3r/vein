@@ -405,7 +405,7 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.watch.limit = std.num.min(e.watch.limit * 2, MAX_STREAK)
         for h in held {
             // A first 429 is asked for again anyway.
-            if h.job.key.is_empty() && (h.reply.status != 429 || h.job.again) {
+            if h.job.key.is_empty() && !h.job.reread && (h.reply.status != 429 || h.job.again) {
                 e.watch.checked += 1
                 if blocky(h.reply.status) && blocky(e.watch.missing) { e.watch.doubted.push(h.job.clone()) }
             }
@@ -438,11 +438,11 @@ priv fn Engine.controlled(mut e: Engine, job: Job, r: vein.http.Response) needs 
 
 /// Undoes what a block at the start did: its pages don't count as the not-found page any more, and
 /// the paths it refused are asked for again.
-priv fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
+fn Engine.reopen(mut e: Engine) needs { vein.console.Console } {
     let lost = std.mem.take(mut e.watch.doubted)
     for h in std.mem.take(mut e.watch.held) { if blocky(h.reply.status) { lost.push(h.job.clone()) } else { e.watch.held.push(h.clone()) } }
     vein.console.info("${e.target.host} was blocking requests from the start and no longer does, asking again for ${lost.len()} paths")
-    for j in lost { if !e.marks.any({ m => m.path == j.path && m.method == j.method }) { e.redo.push_back(j.clone()) } }
+    for j in lost { if j.reread || !e.marks.any({ m => m.path == j.path && m.method == j.method }) { e.redo.push_back(j.clone()) } }
     // Block pages that wait for made-up names are among the lost ones already.
     let parked: Map<str, Vec<Parked>> = Map.new()
     e.parked.for_each { key, all => parked.insert(key.clone(), all.filter { p => !blocky(p.reply.status) }) }
