@@ -7,7 +7,7 @@ pub fn banner(paint: (str, str) -> str) -> str {
     let art = r"
   ███   ▄   ███  ████████  ███  ███▄  ███
    ███ ███ ███   ███       ███  ████▄ ███
-    ███ ▀ ███    ██████    ███  ███▀█▄███
+    ███   ███    ██████    ███  ███▀█▄███
      ███ ███     ███       ███  ███ ▀████
       █████      ████████  ███  ███  ▀███"
     "${paint(vein.console.BLOOD, art)}\n\n  ${paint(vein.console.STAMP, " $VERSION ")} ${paint(vein.console.ASH, "finds the hidden paths of a website")}\n"
