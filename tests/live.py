@@ -215,9 +215,9 @@ class Vein:
         path.write_bytes(content if isinstance(content, bytes) else content.encode())
         return str(path)
 
-    def start(self, *flags):
+    def start(self, *flags, **more):
         # Nothing of the caller's environment but this: a proxy set there would get the requests.
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir), "XDG_CONFIG_HOME": str(self.dir)}
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir), "XDG_CONFIG_HOME": str(self.dir), **more}
         command = [self.binary, "-duc", "-j", *map(str, flags)]
         self.last = "$ " + " ".join(c if len(c) < 200 else c[:200] + "..." for c in command)
         process = subprocess.Popen(command, env=env, cwd=self.dir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -238,8 +238,8 @@ class Vein:
         same(process.returncode, code, "exit status")
         return Result(process.returncode, out, err.decode(errors="replace"), time.monotonic() - process.began)
 
-    def run(self, *flags):
-        return self.finish(self.start(*flags))
+    def run(self, *flags, **more):
+        return self.finish(self.start(*flags, **more))
 
     def fingerprint(self, *flags):
         rows = self.run(*flags, "-fpo").rows
@@ -687,6 +687,99 @@ def certificates_are_checked(vein):
         same([r.target for r in site.log], [], "requests")
 
 
+def refused(vein, *flags, **more):
+    """Runs a scan with -vc that has to end because of the certificate."""
+    got = vein.run(*flags, "-vc", **more)
+    same(got.rows, [], "findings")
+    check("its certificate is not trusted" in got.err, "the certificate was not what stopped the scan")
+
+
+SECRET = ["-H", "Cookie: sid=secret", "-H", "Authorization: Bearer secret"]
+
+
+@case
+def certificates_are_checked_through_proxy(vein):
+    """-vc holds behind an http proxy, which never sees a header either way"""
+    with tunneled(vein) as proxy:
+        for target in "https://vein.test", "vein.test":
+            flags = ["-u", target, "-p", proxy.url, *SECRET, *vein.plain(["here"])]
+            proxy.behind.log.clear()
+            refused(vein, *flags)
+            same([r.target for r in proxy.behind.log], [], "requests")
+            got = vein.run(*flags)
+            same([r["url"] for r in got.rows], {"https://vein.test/here"}, "findings without -vc")
+            same({r.headers["Cookie"] for r in proxy.behind.log}, {"sid=secret"}, "cookies without -vc")
+        # Falling back to http would show as a GET.
+        same({(r.method, r.target) for r in proxy.log}, {("CONNECT", "vein.test:443")}, "what the proxy saw")
+        sent = {name for r in proxy.log for name in r.headers}
+        check(sent <= {"Host", "User-Agent", "Proxy-Connection"}, f"headers for the proxy: {sent}")
+
+
+@case
+def certificates_are_checked_through_socks(vein):
+    """-vc holds behind a socks5 proxy, and nothing goes out unencrypted"""
+    with Site(planted("here"), tls=secure(vein)) as site, Socks() as proxy:
+        for target in site.url, f"127.0.0.1:{site.port}":
+            flags = ["-u", target, "-p", f"socks5://127.0.0.1:{proxy.port}", *SECRET, *vein.plain(["here"])]
+            site.log.clear()
+            refused(vein, *flags)
+            same([r.target for r in site.log], [], "requests")
+            got = vein.run(*flags)
+            same([r["url"] for r in got.rows], {f"{site.url}/here"}, "findings without -vc")
+        # How TLS begins, or nothing when the client gave up before.
+        check(set(proxy.log) <= {b"\x16", b""}, f"first bytes of the connections: {set(proxy.log)}")
+
+
+@case
+def good_certificates_are_accepted(vein):
+    """-vc scans a host whose certificate is trusted, but not under another name"""
+    with Site(planted("here"), tls=secure(vein)) as site:
+        trust = trusting(vein, vein.dir / "cert.pem")
+        flags = ["-vc", *SECRET, *vein.plain(["here"])]
+        got = vein.run("-u", site.url, *flags, **trust)
+        same([r["url"] for r in got.rows], {f"{site.url}/here"}, "findings")
+        site.log.clear()
+        # The certificate is for 127.0.0.1.
+        refused(vein, "-u", f"https://localhost:{site.port}", *flags, **trust)
+        same([r.target for r in site.log], [], "requests under another name")
+
+
+def trusting(vein, cert):
+    """The environment in which vein's libcurl trusts a certificate. libcurl itself reads no variable
+    for that, so a small library gets between the two."""
+    if not shutil.which("clang"):
+        raise Skipped("clang is not installed, and libcurl can't be told to trust a certificate without it")
+    mac = sys.platform == "darwin"
+    library = str(vein.dir / "trust.so")
+    made = subprocess.run(["clang", "-shared", "-fPIC", "-o", library, vein.file("trust.c", TRUST), *(["-lcurl"] if mac else ["-ldl"])],
+                          capture_output=True, timeout=30)
+    check(made.returncode == 0, f"clang: {made.stderr.decode(errors='replace')[-300:]}")
+    return {"DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD": library, "TRUSTED": str(cert)}
+
+
+TRUST = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+enum { CAINFO = 10065 };
+int curl_easy_setopt(void *, int, ...);
+int curl_multi_add_handle(void *, void *);
+#ifdef __APPLE__
+static int add(void *multi, void *easy) {
+    curl_easy_setopt(easy, CAINFO, getenv("TRUSTED"));
+    return curl_multi_add_handle(multi, easy);
+}
+__attribute__((used, section("__DATA,__interpose"))) static void *swap[] = { add, curl_multi_add_handle };
+#else
+int curl_multi_add_handle(void *multi, void *easy) {
+    int (*real)(void *, void *) = dlsym(RTLD_NEXT, "curl_multi_add_handle");
+    curl_easy_setopt(easy, CAINFO, getenv("TRUSTED"));
+    return real(multi, easy);
+}
+#endif
+"""
+
+
 @case
 def certificate_names_tls12(vein):
     """certificate names are reported with TLS 1.2 as well"""
@@ -726,18 +819,31 @@ def body_through_tunnel(vein):
 
 @contextlib.contextmanager
 def tunneled(vein):
-    """An https server, and the proxy that leads to it under any name."""
+    """The proxy that leads to an https server, `behind`, under any name."""
     with Site({**planted("here"), "/": reply("<title>Inside</title>", 200, "Server: inner")}, tls=secure(vein)) as site:
         def tunnel(r):
             return (lambda client: join(client, site.port)) if r.method == "CONNECT" else None
         with Site({"/": None}, missing=tunnel) as proxy:
+            proxy.behind = site
             yield proxy
 
 
-def join(client, port):
+class Socks(Site):
+    """A socks5 proxy for local addresses. Its log holds the first byte of every connection."""
+
+    def finish_request(self, client, _):
+        client.recv(64)
+        client.sendall(b"\5\0")
+        asked = client.recv(10, socket.MSG_WAITALL)
+        client.sendall(b"\5\0\0\1" + bytes(6))
+        self.log.append(client.recv(1, socket.MSG_PEEK))
+        join(client, int.from_bytes(asked[8:], "big"), b"")
+
+
+def join(client, port, hello=b"HTTP/1.1 200 Connected\r\nServer: proxyware\r\n\r\n"):
     """Connects a proxy's client with a local port, until either side is done."""
     with socket.create_connection(("127.0.0.1", port)) as server:
-        client.sendall(b"HTTP/1.1 200 Connected\r\nServer: proxyware\r\n\r\n")
+        client.sendall(hello)
         def copy(a, b):
             with contextlib.suppress(OSError):
                 while data := a.recv(65536):
