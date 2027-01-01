@@ -1,0 +1,87 @@
+/// Rows of numbered paths, like `/report/1`, `2`, `3` and `5`, and the numbers they may lack.
+namespace vein.scan
+
+/// Findings it takes to call it a row, and how many of them are kept.
+const ROW_FROM: u64 = 3
+const ROW_KEPT: u64 = 200
+/// A wider gap says that the numbers don't follow each other.
+const WIDEST_GAP: u64 = 20
+/// Longer numbers are dates, times or ids.
+const MAX_DIGITS: u64 = 6
+
+/// A number in a path, with what is around it.
+struct Slot { before: str, digits: str, after: str }
+
+/// The numbers in a path that may belong to a row. Not those inside escapes, versions like `/v2/` or
+/// names like `3d` and `5fa1`.
+fn slots(path: str) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    if path.len() > 300 { return out }
+    let at: u64 = 0
+    while at < path.len() && out.len() < 8 {
+        let start = path.find_byte_from(at, { b => std.text.is_ascii_digit(b) }) ?? path.len()
+        let end = path.skip_bytes(start, { b => std.text.is_ascii_digit(b) })
+        at = end + 1
+        let before = vein.text.slice(path, 0, start)
+        let low = before.lower()
+        let named = end < path.len() && std.text.is_ascii_alpha(path.byte(end))
+        let escaped = before.ends_with("%") || (start > 1 && path.byte(start - 2) == '%')
+        if start == end || end - start > MAX_DIGITS || named || escaped || low.ends_with("/v") { continue }
+        out.push(Slot { before, digits: vein.text.slice(path, start, end), after: vein.text.tail(path, end) })
+    }
+    out
+}
+
+struct Row {
+    before: str
+    after: str
+    numbers: Vec<u64> = []
+    /// Digits of numbers that are filled up with zeros, 0 when they aren't.
+    width: u64 = 0
+    /// How many were asked for.
+    asked: u64 = 0
+    depth: u64 = 0
+    hops: u64 = 0
+}
+
+/// Answers whether the row now is one, and news.
+fn Row.add(mut r: Row, s: Slot) -> bool {
+    let n = std.num.parse_u64(s.digits) ?? 0
+    if r.numbers.len() >= ROW_KEPT || r.numbers.contains(n) { return false }
+    if s.digits.len() > 1 && s.digits.starts_with("0") { r.width = s.digits.len() }
+    r.numbers.push(n)
+    r.numbers.len() >= ROW_FROM
+}
+
+fn Row.path(r: Row, n: u64) -> str {
+    let digits = "$n"
+    "${r.before}${"0".repeat(if r.width > digits.len() { r.width - digits.len() } else { 0 })}$digits${r.after}"
+}
+
+/// Whether the numbers are months, going by a year before them.
+priv fn Row.monthly(r: Row) -> bool {
+    let n = r.before.len()
+    if n < 5 || r.numbers.any({ x => x > 12 }) || std.text.is_ascii_alnum(r.before.byte(n - 1)) { return false }
+    for i in n - 5..n - 1 { if !std.text.is_ascii_digit(r.before.byte(i)) { return false } }
+    vein.text.has_at(r.before, "19", n - 5) || vein.text.has_at(r.before, "20", n - 5)
+}
+
+/// What may be missing: first in the gaps, small ones before large ones, then two beyond each end.
+fn Row.missing(r: Row) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if r.numbers.len() < ROW_FROM { return out }
+    let sorted = r.numbers.clone()
+    sorted.sort()
+    let gaps: Vec<(u64, u64)> = []
+    for i in 1..sorted.len() {
+        let size = sorted[i] - sorted[i - 1] - 1
+        if size > 0 && size <= WIDEST_GAP { gaps.push((size, sorted[i - 1] + 1)) }
+    }
+    gaps.sort()
+    for g in gaps { for n in g.1..g.1 + g.0 { out.push(n) } }
+    let (low, high) = (sorted[0], sorted[sorted.len() - 1])
+    let (first, last): (u64, u64) = if r.monthly() { (1, 12) } else { (0, std.u64.MAX) }
+    for n in high + 1..high + 3 { if n <= last { out.push(n) } }
+    for back in 1u64..3 { if low >= first + back { out.push(low - back) } }
+    out
+}

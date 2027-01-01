@@ -1,0 +1,32 @@
+namespace vein.scan
+
+priv fn row(paths: Vec<str>, at: u64) -> Row {
+    let first = slots(paths[0])[at].clone()
+    let r = Row { before: first.before, after: first.after }
+    for p in paths { let _ = r.add(slots(p)[at]) }
+    r
+}
+
+priv fn lacks(paths: Vec<str>, at: u64) -> Vec<str> {
+    let r = row(paths, at)
+    [r.path(n) for n in r.missing()]
+}
+
+priv fn digits_of(path: str) -> Vec<str> { [s.digits.clone() for s in slots(path)] }
+
+test "numbers in paths" {
+    assert digits_of("/a/12/b-3.html") == ["12", "3"] && digits_of("/img_007") == ["007"] && digits_of("/page2") == ["2"] && digits_of("7") == ["7"]
+    assert digits_of("/").is_empty() && digits_of("").is_empty() && digits_of("/v2/x").is_empty() && digits_of("/3d/5fa1c").is_empty() && digits_of("/a%20%C3%A9").is_empty()
+    assert digits_of("/1700000000/20240115/${"9".repeat(40)}").is_empty() && digits_of("/${"1/".repeat(200)}").is_empty() && digits_of("/1/1/1/1/1/1/1/1/1/1/1").len() == 8
+}
+
+test "what a row of numbers may lack" {
+    assert lacks(["/r/1.html", "/r/2.html", "/r/3.html", "/r/5.html"], 0) == ["/r/4.html", "/r/6.html", "/r/7.html", "/r/0.html"]
+    assert lacks(["/invoice/1001/", "/invoice/1003/", "/invoice/1004/"], 0) == ["/invoice/1002/", "/invoice/1005/", "/invoice/1006/", "/invoice/1000/", "/invoice/999/"]
+    assert lacks(["/img_007", "/img_009", "/img_010"], 0) == ["/img_008", "/img_011", "/img_012", "/img_006", "/img_005"]
+    assert lacks(["/report-2024-01.pdf", "/report-2024-03.pdf", "/report-2024-11.pdf"], 1)[..2].to_vec() == ["/report-2024-02.pdf", "/report-2024-04.pdf"]
+    assert !lacks(["/2024/10/", "/2024/11/", "/2024/12/"], 1).any({ p => p == "/2024/13/" || p == "/2024/00/" })
+    assert lacks(["/x/1", "/x/2"], 0).is_empty() && lacks(["/x/1", "/x/1", "/x/01"], 0).is_empty()
+    // Small gaps first, wide ones not at all.
+    assert row(["/x/1", "/x/5", "/x/7", "/x/900000"], 0).missing() == [6, 2, 3, 4, 900001, 900002, 0]
+}

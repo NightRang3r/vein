@@ -1132,3 +1132,66 @@ test "routes of other apis are only tried again at the start of one" {
         assert e.findings.any({ f => f.path == "/v2/users" && f.source == "routes" })
     }
 }
+
+priv fn links(paths: Vec<str>) -> vein.http.Response { html(200, std.text.join(["<a href=\"$p\">x</a>" for p in paths], "")) }
+
+test "numbers missing from a row are tried, next to the ends too" {
+    let linked: Vec<str> = ["/r/1.html", "/r/2.html", "/r/3.html", "/r/5.html", "/bill/1001/", "/bill/1003/", "/bill/1004/", "/p/1.png", "/p/2.png", "/p/3.png"]
+    for mutations in [true, false] {
+        let site = vein.http.Site {}.with("/start", links(linked))
+        for n in 1u64..12 { site = site.with("/r/$n.html", html(200, "report number $n")) }
+        for n in 1001u64..1005 { site = site.with("/bill/$n/", html(200, "bill $n")) }
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.mutations = mutations
+            let e = engine(o)?
+            e.add(list(["start"]))
+            e.run()
+            let guessed = [f.path.clone() for f in e.findings if f.source == "numbers"]
+            guessed.sort()
+            let expected: Vec<str> = if mutations { ["/bill/1002/", "/r/4.html", "/r/6.html", "/r/7.html"] } else { [] }
+            assert guessed == expected && e.numbered == if mutations { 9 } else { 0 }
+            assert !e.seen.contains("/p/4.png")
+        }
+    }
+}
+
+test "numbers that don't exist but get a page stay out, wherever the number stands" {
+    let site = vein.http.Site {}.with("/start", links(["/r/a-1.html", "/r/a-2.html", "/r/a-4.html", "/u/1/x", "/u/2/x", "/u/4/x"]))
+        .with("/r/a-1.html", html(200, "one")).with("/r/a-2.html", html(200, "two two")).with("/r/a-4.html", html(200, "four four four four"))
+        .with("/u/1/x", html(200, "one")).with("/u/2/x", html(200, "two two")).with("/u/4/x", html(200, "four four four four")).with("/u/3/x", html(200, "three three three"))
+    // Words get a 404, numbers a page that says no.
+    for n in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] { for at in ["/r/a-", "/u/"] { site.starts.push(vein.http.Route { path: "$at$n", reply: html(200, "sorry, there is no number like that one") }) } }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["start"]))
+        e.run()
+        assert [f.path.clone() for f in e.findings if f.source == "numbers"] == ["/u/3/x"]
+    }
+}
+
+test "many like pages found by counting are all shown, and counting ends" {
+    let linked: Vec<str> = ["/b/${n * 2 + 100}" for n in 0u64..30]
+    let site = vein.http.Site {}.with("/start", links(linked))
+    for n in 100u64..400 { site = site.with("/b/$n", html(200, "the same bill")) }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let e = engine(options()?)?
+        e.add(list(["start", "other"]))
+        e.run()
+        assert e.findings.filter { f => f.source == "numbers" }.len() == MAX_ROW && e.numbered == MAX_ROW
+    }
+}
+
+test "counting has a limit for each target" {
+    let site = vein.http.Site { fallback: html(200, "x") }
+    provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+        let o = options()?
+        o.calibrate = false
+        let e = engine(o)?
+        let words: Vec<str> = []
+        for r in 0u64..120 { for n in 0u64..3 { words.push("row$r/a$n") } }
+        e.add(list(words))
+        e.run()
+        assert e.numbered == MAX_NUMBERED
+    }
+}

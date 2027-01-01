@@ -16,6 +16,10 @@ const MAX_HOPS: u64 = 2
 const MAX_MENTIONED: u64 = 300
 const MAX_LEFT: u64 = 2000
 const MAX_MUTATED: u64 = 200
+/// Numbers tried in one row of numbered paths, in all of them, and how many rows are kept.
+const MAX_ROW: u64 = 24
+const MAX_NUMBERED: u64 = 200
+const MAX_ROWS: u64 = 1000
 /// Files and directories read out of directory listings.
 const MAX_LISTED: u64 = 5000
 const MAX_LISTED_LEVELS: u64 = 12
@@ -45,7 +49,7 @@ struct Batch {
     depth: u64 = 0
     /// Links followed to get here.
     hops: u64 = 0
-    /// The finding these words are variants of.
+    /// The finding these words are variants of, or the row that they were missing from.
     origin: str = ""
     /// Counts against the per-directory word limit.
     listed: bool = false
@@ -112,6 +116,10 @@ pub struct Engine {
     priv rereading: bool
     priv reread: u64
     priv mutated: u64
+    /// Numbered paths by what they share, those of them with news, and how many numbers were tried.
+    priv rows: Map<str, Row>
+    priv grown: Vec<str>
+    priv numbered: u64
     priv throttled: bool
     priv watch: Watch
     /// Requests a block swallowed.
@@ -141,7 +149,7 @@ pub fn Engine.new(t: vein.target.Target, move profile: vein.fingerprint.Profile,
         findings: [], progress: Progress {}, stopped: "", sources: [],
         batches: std.VecDeque.new(), seen: Set.new(), flight: Map.new(), next_tag: 1,
         baselines: Map.new(), parked: Map.new(), repeats: Map.new(), spent: Map.new(), accepted: [],
-        errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, throttled: false,
+        errors: 0, linked: 0, mapped: Set.new(), mentioned: Map.new(), cut_maps: std.VecDeque.new(), rereading: false, reread: 0, mutated: 0, rows: Map.new(), grown: [], numbered: 0, throttled: false,
         watch: Watch {}, redo: std.VecDeque.new(), more: std.VecDeque.new(), refused: [], settling: false, stale: false, resources: 0, open: [], marks: [], listings: Set.new(), indexed: 0, page_words: Set.new(),
         done: Set.new(), known: Set.new(),
     }
@@ -217,7 +225,10 @@ priv fn ends_session(path: str) -> bool {
 /// The next path nobody asked for yet, with each method.
 priv fn Engine.next(mut e: Engine) -> Option<Job> {
     if e.more.pop_front() is .Some(j) { return .Some(j) }
-    while e.batches.pop_front() is .Some(first) {
+    while true {
+        // By the time a list is next, every number that the target mentions was asked for.
+        if !e.grown.is_empty() && !(e.batches.get(0) is .Some(b) && b.absolute) { e.fill_rows() }
+        let .Some(first) = e.batches.pop_front() else { break }
         let b = first
         let limit = e.options.max_words
         let spent = if b.listed { e.spent.get(b.dir) ?? 0 } else { 0 }
@@ -671,7 +682,7 @@ pub fn drops_ending(path: str, location: str) -> bool {
 /// backup existing. For a variant of a finding, and for a look-alike that extends one, this is the
 /// look that keeps the shared part and makes up the rest: `login.*`.
 priv fn Engine.prefix_look(e: Engine, job: Job, dir: str, shape: Shape) -> str {
-    if !job.origin.is_empty() { return variant_look(job.path, job.origin, dir) }
+    if !job.origin.is_empty() && job.source != "numbers" { return variant_look(job.path, job.origin, dir) }
     for old in e.accepted {
         if old.path.len() <= dir.len() || old.path.len() >= job.path.len() || old.path.ends_with("/") || !job.path.starts_with(old.path) { continue }
         if job.path.byte(old.path.len()) == '?' || !alike(shape, old.shape) { continue }
@@ -704,6 +715,13 @@ priv fn Engine.type_look(e: Engine, job: Job, dir: str, shape: Shape) -> str {
         if e.baselines.lookup("$at$shorter") is .Some(known) && known.covers(shape) { return shorter }
     }
     "$start*$rest"
+}
+
+/// Numbers that a row may lack are compared with ones too high to exist, wherever the number stands.
+priv fn Engine.row_look(e: Engine, job: Job) -> (str, str) {
+    if job.source != "numbers" { return ("", "") }
+    let .Some(row) = e.rows.lookup(job.origin) else { return ("", "") }
+    (row.before, "$NUMBER${row.after}")
 }
 
 pub fn variant_look(path: str, origin: str, dir: str) -> str {
@@ -744,7 +762,7 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         if up == "/" || up.is_empty() { break }
         up = parent_of(up)
     }
-    let looks = [(dir.clone(), look.clone()), (dir.clone(), handler_look(job.path)), (dir.clone(), number_look(job.path)), (dir.clone(), e.prefix_look(job, dir, shape)), (parent_of(dir), e.folder_look(job, dir, shape)), (dir.clone(), e.type_look(job, dir, shape))]
+    let looks = [(dir.clone(), look.clone()), (dir.clone(), handler_look(job.path)), (dir.clone(), number_look(job.path)), (dir.clone(), e.prefix_look(job, dir, shape)), (parent_of(dir), e.folder_look(job, dir, shape)), (dir.clone(), e.type_look(job, dir, shape)), e.row_look(job)]
     for pair in looks {
         let (from, l) = pair.clone()
         if l.is_empty() { continue }
@@ -803,8 +821,8 @@ priv fn is_dir_redirect(path: str, location: str) -> bool { location == "$path/"
 /// Hides the rest once many findings look the same, which calibration can miss when only certain
 /// names trigger a page.
 priv fn Engine.repeated(mut e: Engine, f: Finding, r: vein.http.Response) -> bool needs { vein.console.Console } {
-    // Described endpoints exist, however alike they refuse.
-    if !e.options.calibrate || f.source == "openapi" || is_dir_redirect(f.path, f.location) { return false }
+    // Described endpoints exist, however alike they refuse. So do numbers that higher ones differ from.
+    if !e.options.calibrate || f.source == "openapi" || f.source == "numbers" || is_dir_redirect(f.path, f.location) { return false }
     let s = shape_of(r, f.path)
     let key = "${f.method}:${s.status}:${s.words}:${s.lines}:${s.length}:${s.location}"
     let count = (e.repeats.get(key) ?? 0) + 1
@@ -855,6 +873,7 @@ priv fn Engine.accept(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         source: job.source.clone(),
         elapsed_ms: r.elapsed_ms,
     }
+    if e.options.mutations && !again { e.number(job, f) }
     if e.repeated(f, r) { return }
     e.marks.push(Mark { path: job.path.clone(), source: job.source.clone(), depth: job.depth, hops: job.hops, method: job.method.clone() })
     let index = f.status == 200 && vein.fingerprint.is_listing(page)
@@ -1028,9 +1047,42 @@ priv fn Engine.reread_later(mut e: Engine, job: Job, r: vein.http.Response) {
     e.cut_maps.push_back(Job { reread: true, enter: false, ..job.clone() })
 }
 
+/// Notes the numbers in a finding's path. What was found by counting doesn't count, or it would never
+/// end.
+priv fn Engine.number(mut e: Engine, job: Job, f: Finding) {
+    let moved = f.status >= 300 && f.status < 400
+    if job.source == "numbers" || moved || e.numbered >= MAX_NUMBERED || f.path.contains("?") || f.path.ends_with(".js") || vein.fingerprint.is_asset(f.path) { return }
+    for s in slots(f.path) {
+        if e.listings.contains(parent_of("${s.before}x")) { continue }
+        let key = e.fold("${s.before}*${s.after}")
+        if !e.rows.contains(key) && e.rows.len() >= MAX_ROWS { continue }
+        let row = e.rows.lookup(key) ?? Row { before: s.before.clone(), after: s.after.clone(), depth: job.depth, hops: job.hops }
+        if row.add(s) { vein.text.push_unique(mut e.grown, key) }
+        e.rows.insert(key, row)
+    }
+}
+
+/// Queues what rows of numbered paths may lack.
+priv fn Engine.fill_rows(mut e: Engine) {
+    for key in std.mem.take(mut e.grown) {
+        let .Some(row) = e.rows.lookup(key) else { continue }
+        let words: Vec<str> = []
+        for n in row.missing() {
+            let path = row.path(n)
+            if row.asked >= MAX_ROW || e.numbered >= MAX_NUMBERED { break }
+            if e.seen.contains(e.fold(path)) || e.done.contains(e.hash(path)) { continue }
+            row.asked += 1
+            e.numbered += 1
+            words.push(path)
+        }
+        e.jump(Batch { dir: "/", name: "numbers", words, absolute: true, depth: row.depth, hops: row.hops, origin: key.clone() })
+        e.rows.insert(key.clone(), row)
+    }
+}
+
 /// Queues copies people leave next to a file or directory that exists.
 priv fn Engine.mutate(mut e: Engine, job: Job, f: Finding) {
-    if job.source == "backup-of" || e.mutated >= MAX_MUTATED || f.path.contains("?") || f.path == "/" { return }
+    if job.source == "backup-of" || job.source == "numbers" || e.mutated >= MAX_MUTATED || f.path.contains("?") || f.path == "/" { return }
     let dir = parent_of(f.path)
     let name = name_of(f.path)
     if name.is_empty() { return }
@@ -1078,8 +1130,8 @@ priv fn Engine.branch(mut e: Engine, job: Job, f: Finding) needs { vein.console.
     if !vein.wordlist.is_branch(name) {
         let data = f.content_type.contains("json") || f.status >= 400
         if name.contains(".") || !data || !vein.wordlist.in_api(parent_of(f.path)) || !e.lists.only.is_empty() || e.resources >= MAX_RESOURCES { return }
-        // `/api/users/me` and `/api/users/1` are single things, however they were found.
-        if vein.wordlist.resource_words().contains(name.lower()) { return }
+        // `/api/users/me` and `/api/users/7` are single things, however they were found.
+        if is_number(name) || vein.wordlist.resource_words().contains(name.lower()) { return }
         if !e.seen.insert("route:${e.fold(dir)}") { return }
         e.resources += 1
         e.jump(Batch { dir, name: "resource", words: vein.wordlist.resource_words(), depth: job.depth + 1, hops: job.hops })

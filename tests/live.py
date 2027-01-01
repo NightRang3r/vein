@@ -298,6 +298,27 @@ def common_api_routes(vein):
 
 
 @case
+def missing_numbers(vein):
+    """gaps in numbered pages are tried, also where a number that doesn't exist gets a page"""
+    page = lambda n: reply(f"<title>Report {n}</title>" + "row " * n)
+    def report(r):
+        n = int(re.sub(r"\D", "", r.path) or 0)
+        return page(n) if 0 < n < 9 else reply("<title>Reports</title>no such report")
+    linked = ["/reports/1.html", "/reports/2.html", "/reports/3.html", "/reports/5.html", "/log-2024-01.txt", "/log-2024-02.txt", "/log-2024-04.txt"]
+    there = {"/": reply("".join(f'<a href="{p}">x</a>' for p in linked)), **{f"/log-2024-0{n}.txt": page(n) for n in range(1, 5)}}
+    class Numbered(dict):
+        def get(self, path, other=None):
+            return super().get(path) or (report if re.fullmatch(r"/reports/\d+\.html", path) else other)
+    found = {"/reports/4.html", "/reports/6.html", "/reports/7.html", "/log-2024-03.txt"}
+    for flags, more in [([], found), (["-nm"], set())]:
+        with Site(there) as site:
+            site.routes = Numbered(site.routes)
+            got = vein.run("-u", site.url, "-rl", 0, *vein.words(misses(20)), *flags)
+            same(got.paths, {*linked, *more}, "findings")
+            same({r["path"] for r in got.rows if r["source"] == "numbers"}, more, "found by counting")
+
+
+@case
 def one_page_for_everything(vein):
     """a site that answers 200 to everything yields only the real pages"""
     with Site(planted("admin", "config.php", "api/users"), missing=reply("<title>App</title>" + "shell " * 50)) as site:
