@@ -1057,3 +1057,24 @@ test "a source map refused by a block at the start is still read again" {
         assert e.cut_maps.pop_front() is .Some(j) && j.reread
     }
 }
+
+test "pages of a short block are not findings, and what it swallowed is found" {
+    for status in [403u64, 406, 503] {
+        for from in [3u64, 20, 60] {
+            for length in [4u64, 16, 29] {
+                let site = vein.http.Site { block_from: from, block_to: from + length, block: html(status, "denied") }.page("/p90", 403, "members only")
+                for i in 0u64..20 { site = site.page("/p${i * 7}", 200, "x ".repeat(i + 1)) }
+                provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+                    let o = options()?
+                    o.window = 8
+                    let e = engine(o)?
+                    e.add(list(numbered(200)))
+                    e.run()
+                    let refused = e.findings.filter { f => f.status != 200 }
+                    assert refused.len() == 1 && refused[0].path == "/p90"
+                    assert e.findings.len() == 21
+                }
+            }
+        }
+    }
+}

@@ -69,6 +69,8 @@ struct Job {
     reread: bool = false
     /// Counts against the word limit of its folder.
     listed: bool = false
+    /// Asked a second time to tell a refusal of this path from a short block.
+    sure: bool = false
 }
 
 /// A finding's path and shape, for spotting routes that match by prefix.
@@ -620,7 +622,7 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         e.calibrated(job, r)
         return
     }
-    e.watch.checked += 1
+    if !job.sure { e.watch.checked += 1 }
     let login = e.login_of(job.path, r)
     if !login.is_empty() { e.watch.logins.insert(login.clone(), (e.watch.logins.lookup(login) ?? 0) + 1) }
     if job.enter && r.ok() {
@@ -629,7 +631,11 @@ priv fn Engine.handle(mut e: Engine, job: Job, r: vein.http.Response) needs { ve
         if e.options.recursive { e.descend(job, job.path) }
     }
     if !r.ok() { e.open.push(job.path.clone()) }
-    if !r.ok() || !e.options.rules.candidate(r.status, job.method) { return }
+    if !r.ok() { return }
+    if !e.options.rules.candidate(r.status, job.method) {
+        let _ = e.doubts(job, r)
+        return
+    }
     // Servers refuse such paths themselves, before any endpoint sees them.
     if r.status == 400 && !within(e.options.rules.codes, 400) && ["%", ";", "..", "//"].any({ odd => job.path.contains(odd) }) { return }
     if !e.options.calibrate {
@@ -713,6 +719,14 @@ pub fn variant_look(path: str, origin: str, dir: str) -> str {
     "${vein.text.slice(path, dir.len(), keep)}*$tail"
 }
 
+/// Has a refused request sent once more. A block too short to be noticed refuses like this, and by now
+/// later requests got through.
+priv fn Engine.doubts(mut e: Engine, job: Job, r: vein.http.Response) -> bool {
+    if job.sure || job.again || !blocky(r.status) || blocky(e.watch.missing) { return false }
+    e.redo.push_back(Job { sure: true, ..job.clone() })
+    true
+}
+
 /// Compares a candidate with what made-up names get, asking for some first where that's unknown.
 priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {
     let look = look_of(job.path)
@@ -748,6 +762,7 @@ priv fn Engine.judge(mut e: Engine, job: Job, r: vein.http.Response) needs { vei
         }
         return
     }
+    if e.doubts(job, r) { return }
     // Many routes ignore the method. The same answer again is no news.
     if e.options.probe.methods.len() > 1 && e.accepted.any({ s => s.path == job.path && alike(shape, s.shape) }) { return }
     e.accepted.push(Seen { path: job.path.clone(), shape })
@@ -765,6 +780,7 @@ priv fn Engine.calibrated(mut e: Engine, job: Job, r: vein.http.Response) needs 
         e.redo.push_back(Job { tries: job.tries + 1, ..job.clone() })
         return
     }
+    if e.doubts(job, r) { return }
     let b = e.baselines.lookup(job.key) ?? Baseline { waiting: 1 }
     if answered { b.shapes.push(shape_of(r, job.path)) }
     b.waiting -= 1
