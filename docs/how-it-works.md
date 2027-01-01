@@ -1,0 +1,61 @@
+# How it works
+
+vein works in three steps: it finds out what the target runs, chooses paths that fit, and adapts while it scans.
+
+## 1. Fingerprint
+
+`-fpl` sets how far this goes. Each level includes the ones before.
+
+| Level | Looks at |
+|---|---|
+| 1, passive | headers, cookies, HTML, script names, names on the certificate |
+| 2, active | favicon hash, error pages, `OPTIONS`, `robots.txt`, sitemaps, and product-specific probes, which must differ from the site's not-found page |
+| 3, behaviour (default) | whether `x.php` is refused differently from `x.aspx`, whether paths ignore case, and which endpoints linked scripts mention |
+
+vein's own signatures for 121 technologies and Wappalyzer's for about 7,700 run side by side. Independent evidence adds up to a confidence, and technologies from 50% up count. `-v` shows the evidence, and `-t` adds a technology you already know.
+
+vein has no browser. Wappalyzer's rules for JavaScript variables only see what inline scripts assign, and its rules on DOM properties and computed CSS are skipped.
+
+Other hosts of the same domain that pages and scripts name, like the API behind a front end, are listed but never requested.
+
+### APIs behind a front end
+
+An API says little about itself, but its front end often names its routes. `-tu` uses them when that page mentions the target's host, also below a base folder like `/api/v1` that its scripts set:
+
+```sh
+vein -u https://api.example.com -tu https://app.example.com
+```
+
+`-tu /app/login` does the same with another page of the target, when the front page says little.
+
+## 2. Select
+
+The best matches go first. [Wordlists](wordlists.md#the-order) has the whole order.
+
+## 3. Scan and adapt
+
+### Telling real from fake
+
+Many sites answer "200 OK" to anything. So whatever looks like a hit is compared with made-up names of the same kind in the same folder: for `/old/config.php`, vein asks for two names like `/old/vn3f….php`. If those get the same answer, it isn't a finding. This keeps out soft 404s, single-page apps and login walls.
+
+- A made-up name that gets no answer is asked for again, up to three times.
+- Some servers drop every request for a missing page. Findings there still count, with a warning that they could not be checked.
+- When more than 12 findings look the same, the rest are hidden.
+- `-nac` turns all of this off.
+
+### Learning on the way
+
+Hits are read again, and add to the scan:
+
+- links and script endpoints are followed
+- API descriptions are read for the paths they list
+- words a page uses are tried as paths
+- backup names are tried next to files, like `config.php.bak` and `config_old.php`
+- a newly recognized technology adds its lists, also in the folder where it was found
+- directory listings are read to the bottom, and no names are guessed inside them
+
+`-na` turns off following links and adding words and lists. `-nm` turns off backup names and names derived from the target.
+
+### Noticing a block
+
+See [Large scans](large-scans.md#when-a-target-blocks-you).

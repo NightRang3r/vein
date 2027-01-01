@@ -1,0 +1,51 @@
+# Large scans
+
+## Many targets
+
+```sh
+vein -l targets.txt -j -o found.jsonl -silent
+cat targets.txt | vein -trl 100
+```
+
+vein scans 10 targets side by side, and `-bs` changes that. Targets on the same host, whatever the port or `www.`, never run at the same time.
+
+## Speed
+
+| Flag | Limits | Default |
+|---|---|---|
+| `-rl` | requests per second to each target | 150 |
+| `-trl` | requests per second to all targets together | 300 |
+| `-c` | requests in flight to each target | 40 |
+
+`0` means no limit for `-rl` and `-trl`. A higher `-rl` raises the default total, but never a `-trl` you give yourself. When a target answers 429, vein waits as long as it asks for, up to 30 seconds, and goes on more slowly.
+
+`-stats` shows the pace and progress every few seconds.
+
+## Recursion
+
+`-r` scans every folder it finds, down to `-d` levels. That includes paths like `/api`, `/v2` or `/admin` that answer without a trailing slash. Below those only words that could be routes are tried, about 6,000 with all lists, without file names and backups. Below a single API resource like `/api/users` it's 50 common names.
+
+Lists written for one product, like WordPress, are only tried at its root. Your own `-w` lists are used as they are, and only below the first kind.
+
+## Stop and continue
+
+Ctrl+C, or `-mt 30m` after half an hour, saves the progress and prints the file. Run the same command with `-resume <file>` to continue:
+
+```sh
+vein -u https://example.com -o found.txt -mt 30m
+vein -u https://example.com -o found.txt -resume ~/.config/vein/resume/example.com-1798820403.txt
+```
+
+Finished paths are skipped, findings are read again so their links and technologies count, and `-o` is added to.
+
+The progress is also saved every 30 seconds while a scan runs, so a crash or a power cut costs little. Results from the last seconds before a crash can show up twice.
+
+The file holds paths and hashes but none of your headers or keys, and is deleted once everything is done.
+
+## When a target blocks you
+
+When a target starts answering everything with the same odd status, vein asks for the front page and a made-up name again. If those changed too, it is a block: vein pauses for 10, 30, 60, then 120 seconds, continues at half the pace when the target recovers, and asks again for what the block swallowed. Otherwise it stops and saves the progress. Block pages never count as findings.
+
+The same happens when connections are dropped: after `-mhe` errors in a row (30), vein checks whether the host still answers, waits if it doesn't, and asks again for what got lost.
+
+A block that answers with the target's usual not-found status can't be told apart.
