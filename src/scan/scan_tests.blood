@@ -381,6 +381,39 @@ test "a block that began in the middle of the fingerprint leads to another one" 
     }
 }
 
+test "words a block refused leave their places to better ones" {
+    // Over after the limit is used up, and after some words got an answer, with one method and with two.
+    for (to, from, methods) in [(66u64, 1u64, "GET"), (60, 20, "GET"), (110, 1, "GET,POST")] {
+        let site = vein.http.Site { block_from: from, block_to: to, block: html(403, "denied") }
+            .with("/", blog()).page("/wp-login.php", 200, "sign in").page("/hidden-page", 200, "hidden").page("/p2", 200, "two").page("/made", 200, "by a model")
+        provide { vein.http.Http.Fake(move site), std.sys.Random.Fixed, std.sys.MemFs, Sink.Quiet, vein.console.Console.Live(vein.console.Config { silent: true }), std.sys.Stdio.Null } {
+            let o = options()?
+            o.window = 8
+            o.mutations = false
+            o.max_words = 60
+            o.fp_level = 1
+            o.probe = vein.request.Probe { methods: methods.split(",") }
+            let e = engine(o)?
+            e.profile.status = if from > 1 { 200 } else { 403 }
+            e.profile.answers.insert("http://a.com/p20", 403)
+            e.add(list(numbered(25)))
+            e.add(vein.wordlist.Source { name: "ai", reason: "", words: ["/made"], absolute: true })
+            e.add(list(numbered(300)))
+            e.run()
+            assert e.stopped == "" && e.options.fp_level == 0
+            let names = found(e)
+            assert names.contains("/wp-login.php") && names.contains("/hidden-page") && names.contains("/made") && names.contains("/p2") == (from > 1)
+            let twice: Set<str> = Set.new()
+            for f in e.findings { assert twice.insert("${f.method} ${f.path}") }
+            // As many as without a block, and none that waits for an answer.
+            assert (e.spent.get("/") ?? 0) == 60 && e.redo.is_empty()
+            let asked: u64 = 0
+            e.seen.for_each { p => if p.starts_with("/") { asked += 1 } }
+            assert asked == 60
+        }
+    }
+}
+
 test "a site that always refuses some paths is fingerprinted once" {
     // Some paths, every unknown one, and a block that began after the fingerprint and stays.
     for (missing, from) in [(404u64, 0u64), (403, 0), (404, 200)] {

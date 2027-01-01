@@ -67,6 +67,8 @@ struct Job {
     tries: u64 = 0
     /// Asked for only to read more of a source map that was already dealt with.
     reread: bool = false
+    /// Counts against the word limit of its folder.
+    listed: bool = false
 }
 
 /// A finding's path and shape, for spotting routes that match by prefix.
@@ -221,7 +223,7 @@ priv fn Engine.next(mut e: Engine) -> Option<Job> {
         e.progress.done += 1
         let first = e.seen.insert(e.fold(path)) && !(e.options.keep_session && ends_session(path)) && !e.options.excluded.covers(path)
         let fresh = first && !e.done.contains(e.hash(path))
-        let job = Job { path, method: e.options.probe.methods[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops, origin: b.origin.clone(), enter: b.enter }
+        let job = Job { path, method: e.options.probe.methods[0].clone(), source: b.name.clone(), depth: b.depth, hops: b.hops, origin: b.origin.clone(), enter: b.enter, listed: b.listed }
         if first && b.listed { e.spent.insert(b.dir.clone(), spent + 1) }
         e.batches.push_front(b)
         if !fresh { continue }
@@ -489,7 +491,8 @@ priv fn Engine.admitted(e: Engine, job: Job, r: vein.http.Response) -> bool {
 }
 
 /// Fingerprints again, and queues what that adds ahead of everything still waiting: the paths it
-/// mentions, and the words no list had yet.
+/// mentions, and the words no list had yet. With a word limit, all lists start over in their new
+/// order, so that the best words get the places that are left.
 priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Console, std.sys.Random, std.sys.Fs } {
     let level = e.options.fp_level
     e.stale = false
@@ -506,6 +509,7 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
     let fresh = [t.label() for t in p.techs if !e.profile.has(t.id)]
     vein.console.info(if fresh.is_empty() { "No new technologies identified" } else { "Newly identified: ${vein.console.printable(std.text.join(fresh, ", "), 600)}" })
     p.case_insensitive = p.case_insensitive || e.profile.case_insensitive
+    if e.options.max_words > 0 { e.give_back() }
     e.profile = p
     // Names taken before it was known that paths ignore case.
     let seen: Set<str> = Set.new()
@@ -522,11 +526,42 @@ priv fn Engine.refresh(mut e: Engine) needs { vein.http.Http, vein.console.Conso
         added.push(vein.wordlist.Source { words, ..s.clone() })
     }
     e.sources.append_cloned(added)
+    let first = added.clone()
+    if e.options.max_words > 0 {
+        // Paths from a model keep their place ahead of every stock list.
+        first = (grown ?? []).filter { s => s.absolute }
+        first.append_cloned(e.sources.filter { s => s.name == "ai" })
+        first.append_cloned((grown ?? []).filter { s => !s.absolute })
+    }
     // The last to jump the queue comes first.
-    for i in 0..added.len() {
-        let s = added[added.len() - 1 - i].clone()
+    for i in 0..first.len() {
+        let s = first[first.len() - 1 - i].clone()
         e.jump(Batch { dir: e.target.base.clone(), name: s.name, words: s.words, absolute: s.absolute, listed: true })
     }
+}
+
+/// Lets the listed words that a block refused wait in the queue again, as if nobody had asked for
+/// them, so they no longer count against the limit. Only those no method got an answer for.
+priv fn Engine.give_back(mut e: Engine) {
+    let jobs: Vec<Job> = []
+    let lost: Map<str, u64> = Map.new()
+    while e.redo.pop_front() is .Some(j) {
+        if j.listed && !j.reread && j.depth == 0 { lost.insert(j.path.clone(), (lost.get(j.path) ?? 0) + 1) }
+        jobs.push(j)
+    }
+    let spent = e.spent.get(e.target.base) ?? 0
+    for i in 0..jobs.len() {
+        let j = jobs[jobs.len() - 1 - i].clone()
+        if (lost.get(j.path) ?? 0) < e.options.probe.methods.len() {
+            e.redo.push_front(j)
+            continue
+        }
+        if j.method != e.options.probe.methods[0] { continue }
+        let _ = e.seen.remove(e.fold(j.path))
+        if spent > 0 { spent -= 1 }
+        e.jump(Batch { dir: e.target.base.clone(), name: j.source, words: [j.path], absolute: true, listed: true })
+    }
+    e.spent.insert(e.target.base.clone(), spent)
 }
 
 priv fn Engine.receive(mut e: Engine, move r: vein.http.Response) needs { vein.http.Http, vein.console.Console, Sink, std.sys.Random, std.sys.Fs } {

@@ -685,6 +685,33 @@ def fingerprint_cut_by_a_block(vein):
 
 
 @case
+def word_limit_after_a_block(vein):
+    """with -mw, what a block refused takes no places, and better lists come first once it is over"""
+    home = reply('<title>Blog</title><link href="/wp-content/themes/x/style.css"><a href="/from-front">x</a>')
+    def answered(blocked):
+        asked, seen = itertools.count(1), []
+        def guarded(page):
+            def answer(r):
+                if next(asked) in blocked:
+                    return reply("<title>Blocked</title>", 403)
+                seen.append(r.target)
+                return page
+            return answer
+        there = {p: guarded(a) for p, a in {"/": home, **planted("wp-login.php", "from-front")}.items()}
+        with Site(there, missing=guarded(reply("nothing", 404))) as site:
+            got = vein.run("-u", site.url, "-rl", 0, "-c", 5, "-fpl", 1, "-nm", "-nh", "-mw", 150)
+            same(got.paths, {"/wp-login.php", "/from-front"}, "findings")
+            return [p for p in seen if p != "/" and not re.search("vn[0-9a-f]{12}", p)], len(site.log)
+    (usual, few), (late, many) = answered(()), answered(range(1, 130))
+    same(len(usual), 150, "listed words without a block")
+    same(len(set(late)), 150, "listed words that got an answer")
+    # The first path of the second fingerprint. From there on it goes as if there had been no block.
+    later = set(late[late.index("/from-front"):])
+    check(len(later) > 50 and later <= set(usual), f"worse words went first: {sorted(later - set(usual))[:5]}")
+    check(many <= few + 150 + 20, f"{many} requests instead of {few}")
+
+
+@case
 def refused_to_the_end(vein):
     """a target that refuses everything is named at the end, and asked again once with -resume"""
     saved = vein.dir / "vein" / "resume"
