@@ -47,6 +47,17 @@ pub fn by_host(targets: Vec<vein.target.Target>) -> Vec<Vec<vein.target.Target>>
     out
 }
 
+/// How many targets run at the same time: one per host, without those an earlier run finished.
+pub fn abreast(targets: Vec<vein.target.Target>, finished: Vec<str>, width: u64) -> u64 {
+    let left: Vec<vein.target.Target> = []
+    for t in targets {
+        // Without a scheme this is the end of both roots it may have been finished under.
+        let root = t.root()
+        if !finished.any({ f => f.ends_with(root) }) { left.push(t.clone()) }
+    }
+    std.num.clamp(by_host(left).len(), 1, width)
+}
+
 /// False when the target was, or is being, scanned under another name.
 priv fn Ledger.take(mut l: Ledger, m: Mission, root: str) -> bool { l.taken.insert(root.clone()) && !(m.scans && m.finished.contains(root)) }
 

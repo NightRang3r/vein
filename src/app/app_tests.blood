@@ -96,6 +96,25 @@ test "targets on one host stay together" {
     assert groups.len() == 3 && groups[0] == ["a.com", "a.com:8443", "www.a.com"] && groups[1] == ["b.com"]
 }
 
+test "only hosts that are left run at the same time" {
+    let all = [vein.target.parse(t)? for t in ["a.com", "a.com:8443", "b.com", "https://c.com/x"]]
+    assert abreast(all, [], 10) == 3 && abreast(all, [], 2) == 2 && abreast(all[..2].to_vec(), [], 10) == 1
+    assert abreast(all, ["http://b.com/", "https://a.com/"], 10) == 2 && abreast(all, ["http://c.com/x/"], 10) == 3
+    assert abreast(all, ["https://a.com/", "https://a.com:8443/", "https://b.com/", "https://c.com/x/"], 10) == 1
+}
+
+test "the estimate takes the lower of a target's own limit and its share" {
+    assert estimate(18_000, 150, 300, 1) == "3 minutes at 150 per second"
+    assert estimate(18_000, 150, 300, 2) == "3 minutes at 150 per second"
+    assert estimate(18_000, 150, 300, 10) == "11 minutes while 10 targets share 300 per second"
+    assert estimate(18_000, 0, 300, 10) == "11 minutes while 10 targets share 300 per second"
+    assert estimate(18_000, 0, 300, 1) == "2 minutes at 300 per second"
+    assert estimate(18_000, 150, 0, 10) == "3 minutes at 150 per second"
+    assert estimate(600, 5, 5, 10) == "21 minutes while 10 targets share 5 per second"
+    assert estimate(18_000, 0, 0, 10) == "" && estimate(8_999, 150, 0, 1) == "" && estimate(0, 150, 300, 10) == ""
+    assert estimate(18_000, std.u64.MAX, 300, 100) == "101 minutes while 100 targets share 300 per second"
+}
+
 test "the first reason to stop stays" {
     provide { vein.stop.Stop.Live } {
         assert !vein.stop.requested()
